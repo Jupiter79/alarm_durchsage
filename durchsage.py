@@ -118,6 +118,8 @@ def load_config():
     return c
 
 def save_config(cfg_data):
+    global cfg
+    cfg = cfg_data
     with open(CONFIG_FILE, "w", encoding="utf-8") as f:
         json.dump(cfg_data, f, indent=4, ensure_ascii=False)
 
@@ -242,6 +244,8 @@ auth_lock = threading.Lock()
 active_timers = []
 processed_alarm_ids = set()
 processed_alarm_ids_lock = threading.Lock()
+last_alarm_lock = threading.Lock()
+last_alarm_info = {"id": None, "timestamp": 0}
 
 # Simple Auth Token Management
 active_sessions = {}
@@ -295,7 +299,9 @@ def robust_api_get(url):
 
 def get_department_status_data():
     ts = int(time.time() * 1000)
-    url = f"{cfg['credentials']['base_url']}/status/resources?_t={ts}"
+    cfg_live = load_config()
+    base_url = cfg_live.get("credentials", {}).get("base_url", "https://feuerwehr.einsatz.or.at").rstrip("/")
+    url = f"{base_url}/status/resources?_t={ts}"
     data = robust_api_get(url)
     if data:
         try:
@@ -306,7 +312,9 @@ def get_department_status_data():
 
 def fetch_single_mission_details(mission_id):
     ts = int(time.time() * 1000)
-    url = f"{cfg['credentials']['base_url']}/alert?alertId={mission_id}&_={ts}"
+    cfg_live = load_config()
+    base_url = cfg_live.get("credentials", {}).get("base_url", "https://feuerwehr.einsatz.or.at").rstrip("/")
+    url = f"{base_url}/alert?alertId={mission_id}&_={ts}"
     logger.info(f"Hole Update von LAWZ für Einsatz ID {mission_id}...")
     return robust_api_get(url)
 
@@ -744,26 +752,46 @@ def get_test_alarm_payload(mission_id: str) -> dict:
         "is_test": True
     }
 
-def execute_repeated_announcement(mission_id):
+def execute_repeated_announcement(mission_id, initial_payload=None, initial_text=None):
     global active_timers
     with timers_lock:
         active_timers = [t for t in active_timers if t.is_alive()]
 
-    if stop_event.is_set(): return
+    if stop_event.is_set():
+        logger.info(f"Wiederholung für Einsatz ID {mission_id} abgebrochen (Stop-Event aktiv).")
+        return
 
+    fresh_data = None
     if str(mission_id).startswith("test_alarm"):
         fresh_data = get_test_alarm_payload(mission_id)
     else:
-        fresh_data = fetch_single_mission_details(mission_id)
-        
-    if fresh_data:
+        try:
+            fresh_data = fetch_single_mission_details(mission_id)
+            if fresh_data and isinstance(fresh_data.get("data"), dict):
+                fresh_data = fresh_data["data"]
+        except Exception as e:
+            logger.warning(f"Konnte Update von LAWZ für Einsatz ID {mission_id} nicht abrufen: {e}")
+
+    text = None
+    if fresh_data and isinstance(fresh_data, dict) and fresh_data.get("type"):
         text = create_announcement_text(fresh_data)
-        logger.info(f"Spiele REPEAT Durchsage für ID {mission_id}.")
+
+    if not text:
+        if initial_text:
+            text = initial_text
+        elif initial_payload:
+            text = create_announcement_text(initial_payload)
+
+    if text:
+        logger.info(f"Spiele REPEAT Durchsage für ID {mission_id}: {text}")
         cfg_live = load_config()
         alarm_mode = cfg_live.get("ui", {}).get("alarm_mode", "full")
         alarm_queue.put((text, -1, alarm_mode)) # -1 für keinen Gong bei Wiederholung
+    else:
+        logger.warning(f"Kein Text für REPEAT Durchsage ID {mission_id} ermittelbar.")
 
 def process_alarm_logic(data_dict: dict):
+    stop_event.clear()
     einsatz_id = data_dict.get("id")
     
     if einsatz_id:
@@ -778,11 +806,55 @@ def process_alarm_logic(data_dict: dict):
     logger.info(f"Verarbeite neuen Einsatz: ID {einsatz_id}, Typ: {data_dict.get('type')}")
     text = create_announcement_text(data_dict)
     
-    dept_info = get_department_status_data()
-    alerted = (dept_info and dept_info.get("state") == 2) or data_dict.get("is_test", False)
-            
-    gong_id = 1 if alerted else 2
-    
+    # -------------------------------------------------------------------------
+    # Statuscode- & Gong-Ermittlung (Neueinsatz [Gong 1] vs Folgeeinsatz [Gong 2])
+    # -------------------------------------------------------------------------
+    is_test = data_dict.get("is_test", False)
+    is_followup = False
+
+    if not is_test:
+        dept_info = get_department_status_data()
+        
+        # Methode 1: Über FWEI-Statuscode (sofern die Feuerwehr Statusmeldungen über FWEI nutzt)
+        if dept_info and "state" in dept_info:
+            dept_state = dept_info.get("state")
+            # State 2 = Einsatzbereit im Rüsthaus (kein aktiver Einsatz) -> Neueinsatz
+            # State != 2 (z.B. 3, 4) = Bereits im Einsatz -> Folgeeinsatz
+            if dept_state != 2:
+                is_followup = True
+            logger.info(f"[Methode 1 - FWEI Status] Department State ist {dept_state}. Einsatz ID {einsatz_id} als {'Folgeeinsatz' if is_followup else 'Neueinsatz'} gewertet.")
+        else:
+            # Methode 2: Fallback für Feuerwehren ohne FWEI-Statuscode (z.B. data: [])
+            # Der 1. Einsatz gilt als Neueinsatz, alle weiteren Einsätze innerhalb von 60 Minuten als Folgeeinsatz
+            now = time.time()
+            with last_alarm_lock:
+                if last_alarm_info["timestamp"] and (now - last_alarm_info["timestamp"] < 3600) and str(last_alarm_info["id"]) != str(einsatz_id):
+                    is_followup = True
+                elif not last_alarm_info["timestamp"]:
+                    try:
+                        with log_lock:
+                            if os.path.exists(LOG_FILE):
+                                with open(LOG_FILE, "r", encoding="utf-8") as f:
+                                    logs = json.load(f)
+                                    for entry in reversed(logs):
+                                        if entry.get("detectionTime") and str(entry.get("id")) != str(einsatz_id) and not entry.get("is_test", False):
+                                            dt = datetime.fromisoformat(entry["detectionTime"])
+                                            if (datetime.now() - dt).total_seconds() < 3600:
+                                                is_followup = True
+                                            break
+                    except Exception:
+                        pass
+
+            logger.info(f"[Methode 2 - 60min Fallback] Kein FWEI-Statuscode verfügbar. Einsatz ID {einsatz_id} als {'Folgeeinsatz (innerhalb 60min)' if is_followup else 'Neueinsatz'} gewertet.")
+
+        # Aktualisiere Zeitstempel des letzten realen Einsatzes
+        with last_alarm_lock:
+            last_alarm_info["id"] = einsatz_id
+            last_alarm_info["timestamp"] = time.time()
+
+    gong_id = 2 if is_followup else 1
+    logger.info(f"Ausgewählter Gong für Einsatz ID {einsatz_id}: Gong {gong_id} ({'Folgeeinsatz' if is_followup else 'Einsatz'})")
+
     data_dict["durchsage_text"] = text
     data_dict["gong_used"] = gong_id
     
@@ -794,70 +866,72 @@ def process_alarm_logic(data_dict: dict):
     # 2. Loggen
     log_event(data_dict)
     
-    # 3. Wiederholungen planen
-    if alerted:
-        cfg_live = load_config()
-        
-        # Webhook Aufruf
-        webhook_url = cfg_live.get("webhook", {}).get("url", "")
-        if webhook_url:
-            def call_webhook(url):
-                try:
-                    logger.info(f"Rufe Webhook auf: {url}")
-                    requests.get(url, timeout=5)
-                except Exception as e:
-                    logger.exception(f"Fehler beim Webhook-Aufruf: ")
-            threading.Thread(target=call_webhook, args=(webhook_url,), daemon=True).start()
+    # 3. Webhook Aufruf (bei jedem Einsatz)
+    webhook_url = cfg_live.get("webhook", {}).get("url", "")
+    if webhook_url:
+        def call_webhook(url):
+            try:
+                logger.info(f"Rufe Webhook auf: {url}")
+                requests.get(url, timeout=5)
+            except Exception as e:
+                logger.exception(f"Fehler beim Webhook-Aufruf: ")
+        threading.Thread(target=call_webhook, args=(webhook_url,), daemon=True).start()
 
-        # Wake on LAN
-        wol_macs = cfg_live.get("wake_on_lan", {}).get("macs", "")
-        if wol_macs:
-            def send_wol(mac_str):
-                import socket
-                import binascii
+    # 4. Wake on LAN (bei jedem Einsatz)
+    wol_macs = cfg_live.get("wake_on_lan", {}).get("macs", "")
+    if wol_macs:
+        def send_wol(mac_str):
+            import socket
+            import binascii
+            
+            # Ermittle Broadcast Adresse
+            broadcast_ip = "255.255.255.255"
+            try:
+                s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                s.connect(("8.8.8.8", 80))
+                local_ip = s.getsockname()[0]
+                s.close()
+                parts = local_ip.split('.')
+                if len(parts) == 4:
+                    broadcast_ip = f"{parts[0]}.{parts[1]}.{parts[2]}.255"
+            except Exception:
+                pass
                 
-                # Ermittle Broadcast Adresse
-                broadcast_ip = "255.255.255.255"
-                try:
-                    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-                    s.connect(("8.8.8.8", 80))
-                    local_ip = s.getsockname()[0]
-                    s.close()
-                    parts = local_ip.split('.')
-                    if len(parts) == 4:
-                        broadcast_ip = f"{parts[0]}.{parts[1]}.{parts[2]}.255"
-                except Exception:
-                    pass
-                    
-                port = int(cfg_live.get("wake_on_lan", {}).get("port", 9))
-                
-                for mac in mac_str.split(","):
-                    mac_clean = mac.strip().replace(':', '').replace('-', '')
-                    if len(mac_clean) == 12:
-                        try:
-                            data = b'FF' * 6 + (mac_clean * 16).encode()
-                            send_data = binascii.unhexlify(data)
-                            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-                            sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
-                            sock.sendto(send_data, (broadcast_ip, port))
-                            sock.close()
-                            logger.info(f"WoL Magic Packet gesendet an: {mac.strip()} (IP: {broadcast_ip}:{port})")
-                        except Exception as e:
-                            logger.exception(f"Fehler beim Senden des WoL Packets an {mac.strip()}: ")
-            threading.Thread(target=send_wol, args=(wol_macs,), daemon=True).start()
+            port = int(cfg_live.get("wake_on_lan", {}).get("port", 9))
+            
+            for mac in mac_str.split(","):
+                mac_clean = mac.strip().replace(':', '').replace('-', '')
+                if len(mac_clean) == 12:
+                    try:
+                        data = b'FF' * 6 + (mac_clean * 16).encode()
+                        send_data = binascii.unhexlify(data)
+                        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                        sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+                        sock.sendto(send_data, (broadcast_ip, port))
+                        sock.close()
+                        logger.info(f"WoL Magic Packet gesendet an: {mac.strip()} (IP: {broadcast_ip}:{port})")
+                    except Exception as e:
+                        logger.exception(f"Fehler beim Senden des WoL Packets an {mac.strip()}: ")
+        threading.Thread(target=send_wol, args=(wol_macs,), daemon=True).start()
 
-        repeats = cfg_live.get("repeatAlert", []) 
-        if repeats and isinstance(repeats, list):
-            for minuten in repeats:
-                try:
-                    delay_sec = float(minuten) * 60
-                    if delay_sec > 0:
-                        t = threading.Timer(delay_sec, execute_repeated_announcement, args=(einsatz_id,))
-                        t.daemon = True
-                        with timers_lock:
-                            active_timers.append(t)
-                        t.start()
-                except ValueError: pass
+    # 5. Wiederholungen planen (für jeden realen oder Test-Einsatz)
+    repeats = cfg_live.get("repeatAlert", []) 
+    if isinstance(repeats, str):
+        repeats = [x.strip() for x in repeats.split(",") if x.strip()]
+    if repeats and isinstance(repeats, list):
+        for minuten in repeats:
+            try:
+                min_val = float(minuten)
+                delay_sec = min_val * 60
+                if delay_sec > 0:
+                    t = threading.Timer(delay_sec, execute_repeated_announcement, args=(einsatz_id, data_dict, text))
+                    t.daemon = True
+                    with timers_lock:
+                        active_timers.append(t)
+                    t.start()
+                    logger.info(f"Wiederholung für Einsatz ID {einsatz_id} in {min_val} Minute(n) ({int(delay_sec)}s) geplant.")
+            except (ValueError, TypeError) as e:
+                logger.warning(f"Ungültiger Wiederholungs-Wert '{minuten}': {e}")
 
     return {"status": "Processed", "gong": gong_id, "text": text}
 
@@ -1388,8 +1462,31 @@ def api_uninstall(session_token: Optional[str] = Cookie(None)):
 @app.get("/api/is_active")
 def api_is_active_mission():
     dept_info = get_department_status_data()
-    if dept_info and dept_info.get("state") != 2:
-        return Response(content="true", media_type="text/plain")
+    # Methode 1: Über FWEI-Statuscode (sofern vorhanden)
+    if dept_info and "state" in dept_info:
+        if dept_info.get("state") != 2:
+            return Response(content="true", media_type="text/plain")
+        return Response(content="false", media_type="text/plain")
+
+    # Methode 2: Fallback für Feuerwehren ohne Statuscode (60-Minuten-Zeitfenster)
+    with last_alarm_lock:
+        if last_alarm_info["timestamp"] and (time.time() - last_alarm_info["timestamp"] < 3600):
+            return Response(content="true", media_type="text/plain")
+
+    try:
+        with log_lock:
+            if os.path.exists(LOG_FILE):
+                with open(LOG_FILE, "r", encoding="utf-8") as f:
+                    logs = json.load(f)
+                    for entry in reversed(logs):
+                        if entry.get("detectionTime") and not entry.get("is_test", False):
+                            dt = datetime.fromisoformat(entry["detectionTime"])
+                            if (datetime.now() - dt).total_seconds() < 3600:
+                                return Response(content="true", media_type="text/plain")
+                            break
+    except Exception:
+        pass
+
     return Response(content="false", media_type="text/plain")
 
 @app.get("/api/system_status", dependencies=[Depends(verify_session)])

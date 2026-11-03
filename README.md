@@ -108,6 +108,28 @@ Wenn du lieber einen klassischen Windows Mini-PC im Feuerwehrhaus stehen hast:
 
 ---
 
+## 🔔 Gong- & Statuscode-Ermittlung (Einsatz vs. Folgeeinsatz)
+
+Das System unterscheidet automatisch zwischen einem Erstalarm (**Gong 1: Einsatz**) und einem Folgeeinsatz (**Gong 2: Folgeeinsatz**), damit die Mannschaft sofort am Klang des Gongs erkennt, ob es sich um ein neues Einsatzgeschehen oder einen zusätzlichen Folgeeinsatz handelt.
+
+Da nicht jedes Feuerwehr-Konto bei *feuerwehreinsatz.info* (FWEI) denselben Funktionsumfang für Statusmeldungen hat, unterstützt das System ab Version **v1.3.0** zwei verschiedene Methoden:
+
+1. **Methode 1 (Echtzeit-Status via FWEI):**
+   Besitzt der genutzte FWEI-Account Zugriff auf die Ressourcen- und Statusübersicht (z.B. Monitor-Login mit Department-Status), fragt das System den Live-Status direkt von der Leitstelle ab:
+   * **Status 2 (`state == 2`):** Feuerwehr ist einsatzbereit im Rüsthaus (Ruhezustand) ➔ Einstufung als **Neueinsatz (Gong 1)**.
+   * **Status ungleich 2 (`state != 2`):** Feuerwehr ist bereits alarmiert oder ausgerückt ➔ Einstufung als **Folgeeinsatz (Gong 2)**.
+
+2. **Methode 2 (60-Minuten-Zeitfenster als automatischer Fallback):**
+   Manche Feuerwehren bzw. Mannschafts-Accounts übermitteln keinen Statuscode an das FWEI-Portal (der Server antwortet mit leerem Datenbestand `data: []`). Das System erkennt dies automatisch und wechselt nahtlos in den Zeitfenster-Modus:
+   * Der erste eingehende Einsatz gilt als **Neueinsatz (Gong 1)**.
+   * Jeder weitere Einsatz, der innerhalb der nächsten **60 Minuten** alarmiert wird, gilt als **Folgeeinsatz (Gong 2)**.
+   * Liegt der letzte Einsatz länger als 60 Minuten zurück, wird der nächste Alarm wieder als Erstalarm (Gong 1) eingestuft.
+
+> [!NOTE]
+> Unabhängig von der Methode: Durchsage, Wiederholungen (`repeatAlert`), Webhook-Aufrufe und Wake-on-LAN werden bei **jedem** Einsatz immer vollständig ausgeführt.
+
+---
+
 ## ⚙️ Intelligente Textübersetzung
 
 Die Computerstimme liest genau das vor, was sie bekommt. Da die Leitstelle oft mit Abkürzungen arbeitet (z.B. "T VU" oder "BMA"), besitzt das System ein anpassbares Wörterbuch. 
