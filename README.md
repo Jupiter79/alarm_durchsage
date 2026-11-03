@@ -115,12 +115,12 @@ Das System unterscheidet automatisch zwischen einem Erstalarm (**Gong 1: Einsatz
 Da nicht jedes Feuerwehr-Konto bei *feuerwehreinsatz.info* (FWEI) denselben Funktionsumfang für Statusmeldungen hat, unterstützt das System ab Version **v1.3.0** zwei verschiedene Methoden:
 
 1. **Methode 1 (Echtzeit-Status via FWEI):**
-   Besitzt der genutzte FWEI-Account Zugriff auf die Ressourcen- und Statusübersicht (z.B. Monitor-Login mit Department-Status), fragt das System den Live-Status direkt von der Leitstelle ab:
+   Falls die Feuerwehr Zugriff auf das Statuscode-Feature hat bzw. dieses aktiviert ist, fragt das System den Live-Status direkt von der Leitstelle ab:
    * **Status 2 (`state == 2`):** Feuerwehr ist einsatzbereit im Rüsthaus (Ruhezustand) ➔ Einstufung als **Neueinsatz (Gong 1)**.
    * **Status ungleich 2 (`state != 2`):** Feuerwehr ist bereits alarmiert oder ausgerückt ➔ Einstufung als **Folgeeinsatz (Gong 2)**.
 
 2. **Methode 2 (60-Minuten-Zeitfenster als automatischer Fallback):**
-   Manche Feuerwehren bzw. Mannschafts-Accounts übermitteln keinen Statuscode an das FWEI-Portal (der Server antwortet mit leerem Datenbestand `data: []`). Das System erkennt dies automatisch und wechselt nahtlos in den Zeitfenster-Modus:
+   Für Feuerwehren, die noch nicht das Statusmeldesystem nutzen (der FWEI-Server liefert dabei keine Statusdaten bzw. ein leeres `data: []`). Das System erkennt dies automatisch und wechselt nahtlos in den 60-Minuten-Modus:
    * Der erste eingehende Einsatz gilt als **Neueinsatz (Gong 1)**.
    * Jeder weitere Einsatz, der innerhalb der nächsten **60 Minuten** alarmiert wird, gilt als **Folgeeinsatz (Gong 2)**.
    * Liegt der letzte Einsatz länger als 60 Minuten zurück, wird der nächste Alarm wieder als Erstalarm (Gong 1) eingestuft.

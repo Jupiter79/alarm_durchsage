@@ -815,16 +815,16 @@ def process_alarm_logic(data_dict: dict):
     if not is_test:
         dept_info = get_department_status_data()
         
-        # Methode 1: Über FWEI-Statuscode (sofern die Feuerwehr Statusmeldungen über FWEI nutzt)
+        # Methode 1: Falls die Feuerwehr Zugriff auf das Statuscode-Feature hat bzw. das aktiviert ist
         if dept_info and "state" in dept_info:
             dept_state = dept_info.get("state")
             # State 2 = Einsatzbereit im Rüsthaus (kein aktiver Einsatz) -> Neueinsatz
             # State != 2 (z.B. 3, 4) = Bereits im Einsatz -> Folgeeinsatz
             if dept_state != 2:
                 is_followup = True
-            logger.info(f"[Methode 1 - FWEI Status] Department State ist {dept_state}. Einsatz ID {einsatz_id} als {'Folgeeinsatz' if is_followup else 'Neueinsatz'} gewertet.")
+            logger.info(f"[Methode 1 - FWEI Statuscode aktiv] Department State ist {dept_state}. Einsatz ID {einsatz_id} als {'Folgeeinsatz' if is_followup else 'Neueinsatz'} gewertet.")
         else:
-            # Methode 2: Fallback für Feuerwehren ohne FWEI-Statuscode (z.B. data: [])
+            # Methode 2: Für Feuerwehren, die noch nicht das Statusmeldesystem nutzen (60-Minuten-Zeitfenster)
             # Der 1. Einsatz gilt als Neueinsatz, alle weiteren Einsätze innerhalb von 60 Minuten als Folgeeinsatz
             now = time.time()
             with last_alarm_lock:
@@ -845,7 +845,7 @@ def process_alarm_logic(data_dict: dict):
                     except Exception:
                         pass
 
-            logger.info(f"[Methode 2 - 60min Fallback] Kein FWEI-Statuscode verfügbar. Einsatz ID {einsatz_id} als {'Folgeeinsatz (innerhalb 60min)' if is_followup else 'Neueinsatz'} gewertet.")
+            logger.info(f"[Methode 2 - Kein Statusmeldesystem aktiv] Verwende 60min-Zeitfenster: Einsatz ID {einsatz_id} als {'Folgeeinsatz (innerhalb 60min)' if is_followup else 'Neueinsatz'} gewertet.")
 
         # Aktualisiere Zeitstempel des letzten realen Einsatzes
         with last_alarm_lock:
@@ -1468,7 +1468,7 @@ def api_is_active_mission():
             return Response(content="true", media_type="text/plain")
         return Response(content="false", media_type="text/plain")
 
-    # Methode 2: Fallback für Feuerwehren ohne Statuscode (60-Minuten-Zeitfenster)
+    # Methode 2: Für Feuerwehren, die noch nicht das Statusmeldesystem nutzen (60-Minuten-Zeitfenster)
     with last_alarm_lock:
         if last_alarm_info["timestamp"] and (time.time() - last_alarm_info["timestamp"] < 3600):
             return Response(content="true", media_type="text/plain")
