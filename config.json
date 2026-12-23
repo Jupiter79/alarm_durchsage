@@ -77,7 +77,11 @@
             "KH": "Krankenhaus",
             "kg": "Kilogramm",
             "TP": "Treffpunkt",
-            "RH": "Rüsthaus"
+            "RH": "Rüsthaus",
+            "NR.": "Nummer",
+            "EG": "Erdgeschoss",
+            "HRM": "Heimrauchmelder",
+            "HS": "Hubschrauber"
         },
         "keyword_mapping": {
             "BMA": "Brandmeldealarm",
