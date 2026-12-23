@@ -246,6 +246,7 @@ processed_alarm_ids = set()
 processed_alarm_ids_lock = threading.Lock()
 last_alarm_lock = threading.Lock()
 last_alarm_info = {"id": None, "timestamp": 0}
+test_alarm_active_until = 0
 
 # Simple Auth Token Management
 active_sessions = {}
@@ -1281,6 +1282,10 @@ def api_settings_alarm_mode(req: AlarmModeRequest):
 
 @app.post("/api/test_alarm", dependencies=[Depends(verify_session)])
 def api_test_alarm():
+    global test_alarm_active_until
+    with last_alarm_lock:
+        test_alarm_active_until = time.time() + 300
+
     test_id = f"test_alarm_{int(time.time())}"
     data_dict = get_test_alarm_payload(test_id)
     
@@ -1461,6 +1466,10 @@ def api_uninstall(session_token: Optional[str] = Cookie(None)):
 
 @app.get("/api/is_active")
 def api_is_active_mission():
+    with last_alarm_lock:
+        if time.time() < test_alarm_active_until:
+            return Response(content="true", media_type="text/plain")
+
     dept_info = get_department_status_data()
     # Methode 1: Über FWEI-Statuscode (sofern vorhanden)
     if dept_info and "state" in dept_info:
