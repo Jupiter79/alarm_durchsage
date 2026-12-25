@@ -23,11 +23,25 @@ import socketio
 import urllib.request
 import wave
 import tempfile
-import numpy as np
-import onnxruntime as ort
-import phonemizer
-from kokoro_onnx import Kokoro
-from kokoro_onnx.tokenizer import Tokenizer
+try:
+    import numpy as np
+    import onnxruntime as ort
+    import phonemizer
+    from kokoro_onnx import Kokoro
+    from kokoro_onnx.tokenizer import Tokenizer
+except ImportError:
+    print("Installiere fehlende TTS-Abhängigkeiten nach Update...", flush=True)
+    _req_dir = os.path.dirname(os.path.abspath(__file__))
+    _req_file = os.path.join(_req_dir, "requirements.txt")
+    if os.path.exists(_req_file):
+        subprocess.check_call([sys.executable, "-m", "pip", "install", "-r", _req_file], cwd=_req_dir)
+    else:
+        subprocess.check_call([sys.executable, "-m", "pip", "install", "kokoro-onnx", "numpy"], cwd=_req_dir)
+    import numpy as np
+    import onnxruntime as ort
+    import phonemizer
+    from kokoro_onnx import Kokoro
+    from kokoro_onnx.tokenizer import Tokenizer
 import uvicorn
 from pydub import AudioSegment
 import pygame
@@ -96,9 +110,27 @@ def load_config():
         "kokoro-de-martin",
         "kokoro-de-victoria"
     ]
+    if "audio" not in c:
+        c["audio"] = {}
+        config_changed = True
     if voice not in valid_voices:
-        if "audio" not in c: c["audio"] = {}
         c["audio"]["voice"] = "kokoro-de-killian"
+        rate_str = c["audio"].get("rate")
+        migrate_rate = rate_str is None
+        if isinstance(rate_str, str) and "%" in rate_str:
+            try:
+                if int(rate_str.replace("%", "").replace("+", "").strip()) <= -25:
+                    migrate_rate = True
+            except ValueError:
+                migrate_rate = True
+        if migrate_rate:
+            c["audio"]["rate"] = "-2%"
+        gain_val = c["audio"].get("gain_db")
+        if gain_val is None or gain_val == 9:
+            c["audio"]["gain_db"] = 3
+        config_changed = True
+    if "sentence_silence_sec" not in c["audio"]:
+        c["audio"]["sentence_silence_sec"] = 0.55
         config_changed = True
         
     if "version" not in c:
@@ -709,6 +741,9 @@ def ensure_tts_model(voice_setting=None):
                 for _ in range(180):
                     time.sleep(1)
                     if os.path.exists(target_path):
+                        break
+                    if not os.path.exists(tmp_path):
+                        logger.warning(f"Paralleler Download für {fname} wurde abgebrochen. Starte neu...")
                         break
                 if os.path.exists(target_path):
                     continue
@@ -1396,29 +1431,25 @@ def api_update_run(session_token: Optional[str] = Cookie(None)):
             elif os.path.exists(os.path.join(cwd, "log.json.bak")):
                 shutil.copy(os.path.join(cwd, "log.json.bak"), os.path.join(cwd, "log.json"))
 
-            # Sicherstellen, dass gitignore existiert und Logs enthält
+            # Sicherstellen, dass gitignore existiert und Logs sowie Modelle enthält
             gitignore_path = os.path.join(cwd, ".gitignore")
             ignore_content = ""
             if os.path.exists(gitignore_path):
-                with open(gitignore_path, "r") as f:
+                with open(gitignore_path, "r", encoding="utf-8") as f:
                     ignore_content = f.read()
-            if "log.json" not in ignore_content:
-                with open(gitignore_path, "a") as f:
-                    f.write("\nlog.json\nsystem.log\n")
-            
-            # Neue Abhängigkeiten installieren
-            logger.info("Installiere ggf. neue Abhängigkeiten...")
-            try:
-                subprocess.run([sys.executable, "-m", "pip", "install", "-r", "requirements.txt"], cwd=cwd, check=True)
-            except Exception as e:
-                logger.error(f"Fehler beim Installieren der Abhängigkeiten: {e}")
-            
-            logger.info("Update erfolgreich, starte neu...")
-            time.sleep(2)
-            
+            missing_ignores = [entry for entry in ("log.json", "system.log", "tts_models/") if entry not in ignore_content]
+            if missing_ignores:
+                with open(gitignore_path, "a", encoding="utf-8") as f:
+                    f.write("\n" + "\n".join(missing_ignores) + "\n")
+
             is_docker = os.path.exists("/.dockerenv")
             if is_docker:
-                logger.info("Docker Installation erkannt. Baue und starte Container neu...")
+                logger.info("Docker Installation erkannt. Installiere Abhängigkeiten und baue Container neu...")
+                try:
+                    subprocess.run([sys.executable, "-m", "pip", "install", "--no-cache-dir", "-r", "requirements.txt"], cwd=cwd, check=True)
+                except Exception as e:
+                    logger.error(f"Fehler beim Installieren der Abhängigkeiten im Container: {e}")
+                time.sleep(1)
                 try:
                     services = subprocess.check_output(["docker", "compose", "ps", "--services"], text=True, cwd=cwd).strip().split('\n')
                     services = [s for s in services if s]
@@ -1429,23 +1460,39 @@ def api_update_run(session_token: Optional[str] = Cookie(None)):
                 except Exception as ex:
                     logger.error(f"Fehler beim Docker Compose Build/Restart: {ex}")
                 os._exit(0)
+            elif platform.system() == "Windows":
+                logger.info("Windows Installation erkannt. Starte externes Update-Skript (vermeidet DLL-Sperren)...")
+                bat_start = os.path.join(cwd, "start_alarm_durchsage.bat")
+                vbs_start = os.path.join(cwd, "start_alarm_durchsage.vbs")
+                script_path = os.path.abspath(__file__)
+                if os.path.exists(bat_start):
+                    restart_cmd = f'start "" /min cmd /c "{bat_start}"'
+                elif os.path.exists(vbs_start):
+                    restart_cmd = f'wscript "{vbs_start}"'
+                else:
+                    restart_cmd = f'start "" /min "{sys.executable}" "{script_path}"'
+
+                update_bat = os.path.join(cwd, "update_restart.bat")
+                with open(update_bat, "w", encoding="utf-8") as bf:
+                    bf.write("@echo off\r\n")
+                    bf.write(f'cd /d "{cwd}"\r\n')
+                    bf.write("ping 127.0.0.1 -n 3 >nul\r\n")
+                    bf.write(f'"{sys.executable}" -m pip install -r requirements.txt\r\n')
+                    bf.write(f"{restart_cmd}\r\n")
+                    bf.write('del "%~f0"\r\n')
+
+                creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+                subprocess.Popen(["cmd", "/c", update_bat], cwd=cwd, creationflags=creation_flags, close_fds=True)
+                time.sleep(1)
+                os._exit(0)
             else:
-                logger.info("Native Installation erkannt. Installiere mögliche neue Abhängigkeiten...")
+                logger.info("Native Linux Installation erkannt. Installiere Abhängigkeiten und starte neu...")
                 try:
                     subprocess.run([sys.executable, "-m", "pip", "install", "-r", "requirements.txt"], check=True, cwd=cwd)
                 except Exception as ex:
                     logger.error(f"Fehler bei pip install: {ex}")
-                
-                if platform.system() == "Windows":
-                    vbs_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "start_alarm_durchsage.vbs")
-                    if os.path.exists(vbs_path):
-                        os.startfile(vbs_path)
-                        os._exit(0)
-                    else:
-                        subprocess.Popen([sys.executable, os.path.abspath(__file__)])
-                        os._exit(0)
-                else:
-                    os.execv(sys.executable, [sys.executable, os.path.abspath(__file__)])
+                time.sleep(2)
+                os.execv(sys.executable, [sys.executable, os.path.abspath(__file__)])
         except Exception as e:
             logger.exception(f"Fehler beim Update: ")
             # Auch bei Fehler Config zurückspielen
