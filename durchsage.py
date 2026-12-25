@@ -971,9 +971,11 @@ async def generate_tts(text, filename):
 # =============================================================================
 
 def play_file_blocking(filepath):
-    if not os.path.exists(filepath): return
+    if stop_event.is_set() or not os.path.exists(filepath):
+        return
     ensure_mixer()
-    if not pygame.mixer.get_init(): return
+    if not pygame.mixer.get_init():
+        return
     try:
         # Verwende Sound anstelle von music, um das Audio komplett in den RAM zu laden.
         # Dies verhindert abgehakte Wiedergabe (Stottern) auf schwachen Systemen (z.B. Raspberry Pi)
@@ -981,8 +983,11 @@ def play_file_blocking(filepath):
         sound = pygame.mixer.Sound(filepath)
         channel = sound.play()
         while channel.get_busy():
-            time.sleep(0.1)
-    except Exception as e:
+            if stop_event.is_set():
+                channel.stop()
+                break
+            time.sleep(0.05)
+    except Exception:
         logger.exception(f"Playback Fehler bei {filepath}: ")
 
 def worker_loop():
@@ -1033,14 +1038,17 @@ def worker_loop():
                     logger.info(f"Spiele Gong Datei: {gong_file}")
                     play_file_blocking(gong_file)
                 
-                if stop_event.is_set():
+                if stop_event.wait(pause_sec):
                     alarm_queue.task_done()
                     continue
-                time.sleep(pause_sec)
                 
             if tts_thread:
                 # Warten, bis TTS-Generierung abgeschlossen ist, bevor die Durchsage startet
                 tts_thread.join()
+
+            if stop_event.is_set():
+                alarm_queue.task_done()
+                continue
 
             # Durchsage abspielen
             if sound_mode in ["full", "speech_only"] and text and play_file:
@@ -1612,7 +1620,7 @@ def api_settings_alarm_mode(req: AlarmModeRequest):
 
 @app.post("/api/test_alarm", dependencies=[Depends(verify_session)])
 def api_test_alarm():
-    global test_alarm_active_until
+    global test_alarm_active_until, active_timers
     with last_alarm_lock:
         test_alarm_active_until = time.time() + 300
 
@@ -1622,16 +1630,17 @@ def api_test_alarm():
     import random
     delay = random.randint(15, 30)
     
-    def delayed_trigger():
-        time.sleep(delay)
-        process_alarm_logic(data_dict)
-        
-    threading.Thread(target=delayed_trigger, daemon=True).start()
+    t = threading.Timer(delay, process_alarm_logic, args=(data_dict,))
+    t.daemon = True
+    with timers_lock:
+        active_timers = [timer for timer in active_timers if timer.is_alive()]
+        active_timers.append(t)
+    t.start()
     return {"status": "ok"}
 
 @app.delete("/api/queue", dependencies=[Depends(verify_session)])
 def api_clear_queue():
-    stop_event.set() 
+    stop_event.set()
     with alarm_queue.mutex:
         alarm_queue.queue.clear()
         
@@ -1644,12 +1653,14 @@ def api_clear_queue():
         active_timers.clear()
 
     if pygame.mixer.get_init():
-        pygame.mixer.music.stop()
-        try: pygame.mixer.music.unload()
-        except Exception as e:
+        try:
+            pygame.mixer.stop()
+            pygame.mixer.music.stop()
+            pygame.mixer.music.unload()
+        except Exception:
             logger.exception("Unhandled exception ignored:")
     
-    logger.info(f"Warteschlange gelöscht! {count} aktive Timer beendet.")
+    logger.info(f"Warteschlange gelöscht! Alle laufenden Sounds gestoppt und {count} aktive Timer beendet.")
     return {"status": "Stopped", "cancelled_timers": count}
 
 @app.get("/api/audio_devices", dependencies=[Depends(verify_admin_session)])

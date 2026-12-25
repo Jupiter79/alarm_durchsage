@@ -476,8 +476,13 @@ async function initApp() {
 
 async function clearQueue() {
     try {
+        const preview = document.getElementById('audio-preview');
+        if (preview) {
+            preview.pause();
+            preview.currentTime = 0;
+        }
         const res = await fetch('/api/queue', { method: 'DELETE' });
-        if (res.ok) alert('Alle Ausgaben (inkl. Sprachausgabe und Gongs) gestoppt!');
+        if (res.ok) alert('Alle Ausgaben (inkl. Sprachausgabe, Gongs und Wiederholungen) gestoppt!');
     } catch (e) { }
 }
 
