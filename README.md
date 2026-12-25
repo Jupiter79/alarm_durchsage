@@ -19,7 +19,7 @@ Der Gebrauch dieser Anwendung erfolgt auf eigene Gefahr und es wird keine Haftun
 ## 🔒 Datenschutz & Sicherheit
 
 Für dieses System bestehen **keinerlei Bedenken bezüglich des Datenschutzes**. 
-Die Einsatzdaten werden verschlüsselt von der FeuerwehrEinsatzInfo (FWEI) bezogen; die Umwandlung von Text zu Sprache (TTS) passiert **ausschließlich lokal und offline** auf dem lokalen Gerät (mittels `piper-tts`). 
+Die Einsatzdaten werden verschlüsselt von der FeuerwehrEinsatzInfo (FWEI) bezogen; die Umwandlung von Text zu Sprache (TTS) passiert **ausschließlich lokal und offline** auf dem lokalen Gerät (mittels `Kokoro-82M German` über `kokoro-onnx`). 
 Es werden **keine Audiodaten, Einsatztexte oder Adressen** in die Cloud oder an Drittanbieter gesendet. Alles bleibt im eigenen Feuerwehrhaus!
 
 ---

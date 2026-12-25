@@ -22,8 +22,26 @@ import requests
 import socketio
 import urllib.request
 import wave
-from piper.voice import PiperVoice
-from piper.config import SynthesisConfig
+import tempfile
+try:
+    import numpy as np
+    import onnxruntime as ort
+    import phonemizer
+    from kokoro_onnx import Kokoro
+    from kokoro_onnx.tokenizer import Tokenizer
+except ImportError:
+    print("Installiere fehlende TTS-Abhängigkeiten nach Update...", flush=True)
+    _req_dir = os.path.dirname(os.path.abspath(__file__))
+    _req_file = os.path.join(_req_dir, "requirements.txt")
+    if os.path.exists(_req_file):
+        subprocess.check_call([sys.executable, "-m", "pip", "install", "-r", _req_file], cwd=_req_dir)
+    else:
+        subprocess.check_call([sys.executable, "-m", "pip", "install", "kokoro-onnx", "numpy"], cwd=_req_dir)
+    import numpy as np
+    import onnxruntime as ort
+    import phonemizer
+    from kokoro_onnx import Kokoro
+    from kokoro_onnx.tokenizer import Tokenizer
 import uvicorn
 from pydub import AudioSegment
 import pygame
@@ -48,7 +66,7 @@ def load_config():
             "ui": {"port": 8122, "password": "122", "user_hash": "", "password_changed": False, "alarm_mode": "full"},
             "credentials": {"base_url": "https://feuerwehr.einsatz.or.at", "username": "", "password": ""},
             "connection": {"reconnect_hours": 19},
-            "audio": {"voice": "de_DE-thorsten-medium", "gain_db": 9, "rate": "-30%", "gong_pause_sec": 1, "output_device": ""},
+            "audio": {"voice": "kokoro-de-killian", "gain_db": 3, "rate": "-2%", "gong_pause_sec": 1, "sentence_silence_sec": 0.55, "output_device": ""},
             "logging": {"file": "log.json", "retention_days": 365},
             "gongs": [
                 {"id": 1, "name": "Einsatz", "is_alarm": True},
@@ -88,18 +106,31 @@ def load_config():
     
     voice = c.get("audio", {}).get("voice", "")
     valid_voices = [
-        "de_DE-thorsten-medium",
-        "de_DE-thorsten-high",
-        "de_DE-thorsten-low",
-        "de_DE-kerstin-low",
-        "de_DE-pavoque-low",
-        "de_DE-ramona-low",
-        "de_DE-karlsson-low",
-        "de_DE-eva_k-x_low"
+        "kokoro-de-killian",
+        "kokoro-de-martin",
+        "kokoro-de-victoria"
     ]
+    if "audio" not in c:
+        c["audio"] = {}
+        config_changed = True
     if voice not in valid_voices:
-        if "audio" not in c: c["audio"] = {}
-        c["audio"]["voice"] = "de_DE-thorsten-medium"
+        c["audio"]["voice"] = "kokoro-de-killian"
+        rate_str = c["audio"].get("rate")
+        migrate_rate = rate_str is None
+        if isinstance(rate_str, str) and "%" in rate_str:
+            try:
+                if int(rate_str.replace("%", "").replace("+", "").strip()) <= -25:
+                    migrate_rate = True
+            except ValueError:
+                migrate_rate = True
+        if migrate_rate:
+            c["audio"]["rate"] = "-2%"
+        gain_val = c["audio"].get("gain_db")
+        if gain_val is None or gain_val == 9:
+            c["audio"]["gain_db"] = 3
+        config_changed = True
+    if "sentence_silence_sec" not in c["audio"]:
+        c["audio"]["sentence_silence_sec"] = 0.55
         config_changed = True
         
     if "version" not in c:
@@ -442,220 +473,509 @@ def normalize_text(text: str) -> str:
     
     return " ".join(expand_units(text).split())
 
-# Globale Variable für das geladene Sprachmodell, um Ladezeiten zu minimieren
+# Globale Variablen für das geladene Kokoro-Sprachmodell
+TTS_MODELS_DIR = "tts_models"
+DEFAULT_TTS_VOICE = "kokoro-de-killian"
+TTS_SAMPLE_RATE = 24000
+TTS_MODEL_SPECS = {
+    "kokoro-de-killian": {
+        "type": "kokoro_onnx",
+        "model_dir": "kokoro-de-martin",
+        "files": {
+            "kokoro-martin.onnx": "https://huggingface.co/Godelaune/Kokoro-82M-ONNX-German-Martin/resolve/main/kokoro-martin.onnx",
+            "voices-martin.npz": "https://huggingface.co/Godelaune/Kokoro-82M-ONNX-German-Martin/resolve/main/voices-martin.npz",
+        },
+        "model_file": "kokoro-martin.onnx",
+        "voices_file": "voices-martin.npz",
+        "voice_name": "martin",
+        "eq_profile": "killian",
+        "pitch_factor": 0.87,
+    },
+    "kokoro-de-martin": {
+        "type": "kokoro_onnx",
+        "model_dir": "kokoro-de-martin",
+        "files": {
+            "kokoro-martin.onnx": "https://huggingface.co/Godelaune/Kokoro-82M-ONNX-German-Martin/resolve/main/kokoro-martin.onnx",
+            "voices-martin.npz": "https://huggingface.co/Godelaune/Kokoro-82M-ONNX-German-Martin/resolve/main/voices-martin.npz",
+        },
+        "model_file": "kokoro-martin.onnx",
+        "voices_file": "voices-martin.npz",
+        "voice_name": "martin",
+        "eq_profile": "default",
+        "pitch_factor": 1.0,
+    },
+    "kokoro-de-victoria": {
+        "type": "victoria_int8",
+        "model_dir": "kokoro-de-victoria",
+        "files": {
+            "model.int8.onnx": "https://huggingface.co/Benjamin-Wegener/kokoro-german-victoria-onnx-int8/resolve/main/model.int8.onnx",
+            "voices.bin": "https://huggingface.co/Benjamin-Wegener/kokoro-german-victoria-onnx-int8/resolve/main/voices.bin",
+            "tokens.txt": "https://huggingface.co/Benjamin-Wegener/kokoro-german-victoria-onnx-int8/resolve/main/tokens.txt",
+        },
+        "model_file": "model.int8.onnx",
+        "voices_file": "voices.bin",
+        "tokens_file": "tokens.txt",
+        "eq_profile": "default",
+        "pitch_factor": 1.0,
+    },
+}
+
+tts_lock = threading.Lock()
 global_voice = None
 global_voice_name = None
+global_tokenizer = None
 
-def get_piper_voice(model_name: str):
+def _get_tokenizer():
+    global global_tokenizer
+    if global_tokenizer is None:
+        global_tokenizer = Tokenizer()
+    return global_tokenizer
+
+def _load_tokens_txt(path: str) -> dict:
+    vocab = {}
+    with open(path, "r", encoding="utf-8") as f:
+        for line in f:
+            line = line.rstrip("\n")
+            if not line:
+                continue
+            parts = line.rsplit(" ", 1)
+            if len(parts) == 2:
+                vocab[parts[0]] = int(parts[1])
+    return vocab
+
+def _make_ort_session(model_path: str) -> ort.InferenceSession:
+    opts = ort.SessionOptions()
+    opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+    return ort.InferenceSession(model_path, sess_options=opts, providers=["CPUExecutionProvider"])
+
+def get_tts_engine(voice_setting: str):
     global global_voice, global_voice_name
-    if global_voice is None or global_voice_name != model_name:
-        logger.info(f"Lade Sprachmodell {model_name} in den Arbeitsspeicher...")
-        global_voice = PiperVoice.load(model_name)
-        global_voice_name = model_name
+    if voice_setting not in TTS_MODEL_SPECS:
+        voice_setting = DEFAULT_TTS_VOICE
+
+    if global_voice is None or global_voice_name != voice_setting:
+        spec = TTS_MODEL_SPECS[voice_setting]
+        model_dir = os.path.join(TTS_MODELS_DIR, spec.get("model_dir", voice_setting))
+        logger.info(f"Lade Kokoro-Sprachmodell '{voice_setting}' in den Arbeitsspeicher...")
+        tok = _get_tokenizer()
+        model_path = os.path.join(model_dir, spec["model_file"])
+        voices_path = os.path.join(model_dir, spec["voices_file"])
+
+        if spec["type"] == "kokoro_onnx":
+            session = _make_ort_session(model_path)
+            kokoro = Kokoro.from_session(session, voices_path)
+            global_voice = {
+                "type": "kokoro_onnx",
+                "model": kokoro,
+                "voice_name": spec["voice_name"],
+                "vocab": tok.vocab,
+                "eq_profile": spec.get("eq_profile", "default"),
+                "pitch_factor": spec.get("pitch_factor", 1.0),
+            }
+        else:
+            session = _make_ort_session(model_path)
+            voices = np.fromfile(voices_path, dtype=np.float32).reshape(-1, 256)
+            vocab = _load_tokens_txt(os.path.join(model_dir, spec["tokens_file"]))
+            global_voice = {
+                "type": "victoria_int8",
+                "session": session,
+                "voices": voices,
+                "vocab": vocab,
+                "eq_profile": spec.get("eq_profile", "default"),
+                "pitch_factor": spec.get("pitch_factor", 1.0),
+            }
+        global_voice_name = voice_setting
     return global_voice
 
 def format_stichwort(original: str) -> str:
     if not original: return ""
-    
-    # Fix für "VU", da Piper es als "Wu" ausspricht. Ersetzt es durch "Fau U"
-    # Das Stichwort ist der Teil vor dem Komma (z.B. "T VU 3, ...")
-    parts = original.split(",", 1)
-    if parts:
-        stichwort_words = parts[0].strip().split()
-        if len(stichwort_words) >= 2 and stichwort_words[1].upper() == "VU":
-            stichwort_words[1] = "Fau U"
-            parts[0] = " ".join(stichwort_words)
-            original = ", ".join(parts)
-            
+
     o = " ".join(original.split())
     u = o.upper()
-    
-    kategorie = "Einsatz!" 
+
+    kategorie = "Einsatz."
     cfg_live = load_config()
     mapping = cfg_live.get("text_processing", {}).get("keyword_mapping", {})
     found_mapping = False
-    
+
     for key, klartext in mapping.items():
-        if u.startswith(key.upper()): 
-            kategorie = f"{klartext}!"
+        if u.startswith(key.upper()):
+            kategorie = f"{klartext}."
             found_mapping = True
             break
-    
+
     if not found_mapping:
-        if re.match(r"^[BF]\d*", u): 
-            kategorie = "Brandeinsatz!"
-        elif u.startswith("T"): 
-            kategorie = "Technischer Einsatz!"
-            
-    return expand_units(f"{kategorie} {o}!")
+        if re.match(r"^[BF]\d*", u):
+            kategorie = "Brandeinsatz."
+        elif u.startswith("T"):
+            kategorie = "Technischer Einsatz."
+
+    return expand_units(f"{kategorie} {o}.")
 
 
 def create_announcement_text(data: dict) -> str:
     stichwort = format_stichwort(data.get("type", ""))
-    
+
     adresse_raw = data.get("additionalAddressInfo", "")
     desc = normalize_text(data.get("description", ""))
-    gemeinde = data.get("placeLAWZ", "")
+    gemeinde = (data.get("placeLAWZ") or "").strip()
 
-    addr = adresse_raw
+    addr = adresse_raw or ""
     cfg_live = load_config()
     addr_replacements = cfg_live.get("text_processing", {}).get("address_replacements", {})
     if addr:
         for search, replace in addr_replacements.items():
             addr = addr.replace(search, replace)
-        lines = [l.strip() for l in addr.splitlines() if l.strip()]
+        addr = addr.replace("!", ", ")
+        lines = [" ".join(l.strip().split()) for l in addr.splitlines() if l.strip()]
         addr_full = ", ".join(lines)
+        addr_full = re.sub(r"\s*,\s*,+", ", ", addr_full).strip(" ,")
     else:
         addr_full = ""
 
     parts = []
-    if stichwort: parts.append(stichwort)
-    if addr_full: parts.append(addr_full + "!")
-    if gemeinde: parts.append(f"Gemeinde {gemeinde}!")
-    if desc: parts.append(f"Information: {desc}")
+    if stichwort:
+        parts.append(stichwort.rstrip(".! ") + ".")
+    if addr_full:
+        parts.append(addr_full.rstrip(".! ") + ".")
+    if gemeinde:
+        parts.append(f"Gemeinde {gemeinde.rstrip('.! ')}.")
+    if desc:
+        parts.append(f"Information: {desc}")
 
     return " ".join(parts)
+
+def refine_text_for_tts(text: str) -> str:
+    """Verbessert die deutsche Aussprache für eSpeak-NG / Kokoro (nur intern für TTS, nicht im Log)."""
+    if not text:
+        return ""
+
+    # Komplett großgeschriebene Wörter (ab 4 Buchstaben) normalisieren, außer bekannte Abkürzungen
+    known_acronyms = {"BMA", "EKZ", "HRM", "LAWZ", "FF", "ÖBB", "LKW", "PKW", "UFT", "KLFV", "RD", "RK"}
+    def _fix_caps(match):
+        w = match.group(0)
+        return w if w in known_acronyms else w.capitalize()
+    text = re.sub(r"\b[A-ZÄÖÜ]{4,}\b", _fix_caps, text)
+
+    # Einsatzcodes und gängige Feuerwehr-Abkürzungen klar trennen
+    text = re.sub(r"\b([BTFS])(\d+)\b", r"\1 \2", text)
+    text = re.sub(r"\bBMA\b", "B M A", text)
+    text = re.sub(r"\bEKZ\b", "E K Z", text)
+    text = re.sub(r"\bVU\b", "V U", text)
+
+    # Gezielte Aussprachekorrekturen für bekannte eSpeak-NG-Schwächen im Deutschen
+    pronunciation_fixes = (
+        (r"Brandmeldealarm", "Brandmelde-Alarm"),
+        (r"Brandmeldeanlage", "Brandmelde-Anlage"),
+        (r"container", "kontehner"),
+        (r"Container", "Kontehner"),
+        (r"\bausgelöst\b", "ausgelöhst"),
+        (r"\bÖlspur\b", "Öhlspur"),
+        (r"\bHeizöl\b", "Heizöhl"),
+    )
+    for pattern, replacement in pronunciation_fixes:
+        text = re.sub(pattern, replacement, text)
+
+    return text
+
+def de_phonemize(text: str, vocab: dict) -> str:
+    refined = refine_text_for_tts(text)
+    ph = phonemizer.phonemize(refined, "de", preserve_punctuation=True, with_stress=True)
+    # Kritischer Fix: Das deutsche kurze ü (ʏ) fehlt im Standard-Kokoro-Vokabular -> auf y mappen!
+    ph = ph.replace("ʏ", "y")
+    ph = "".join(c for c in ph if c in vocab)
+    return ph.strip()
+
+def split_tts_segments(text: str) -> list:
+    """Teilt den Durchsagetext in natürliche Sprechabschnitte für saubere Pausen."""
+    text = (text or "").strip()
+    if not text:
+        return []
+
+    # Geschützte Punkte (Abkürzungen, Datum, Dezimal-/Ordnungszahlen) kurz maskieren
+    sentinel = "\u0000"
+    protected = re.sub(r"\b(Dr|Prof|Nr|St|Str|ca|bzgl|bzw|inkl|zzgl|ggf|etc|usw|Min|Sek|Std|Abb|Abs|vgl)\.", rf"\1{sentinel}", text, flags=re.IGNORECASE)
+    protected = re.sub(r"(\d)\.(\d)", rf"\1{sentinel}\2", protected)
+    protected = re.sub(r"\b(\d{1,2})\.(?=\s+(?:Jänner|Januar|Februar|März|April|Mai|Juni|Juli|August|September|Oktober|November|Dezember|OG|EG|DG|UG)\b)", rf"\1{sentinel}", protected, flags=re.IGNORECASE)
+
+    raw_parts = re.split(r"(?<=[.!?])\s+|\n+", protected)
+    segments = []
+    for part in raw_parts:
+        seg = part.replace(sentinel, ".").strip()
+        if seg:
+            segments.append(seg)
+    return segments
 
 def ensure_tts_model(voice_setting=None):
     if not voice_setting:
         cfg_live = load_config()
-        voice_setting = cfg_live.get("audio", {}).get("voice", "de_DE-thorsten-medium")
-        
-    model_name = voice_setting + ".onnx" if not voice_setting.endswith(".onnx") else voice_setting
-    json_name = model_name + ".json"
-    
-    # Pruefen ob die endgueltigen Dateien schon da sind
-    if os.path.exists(model_name) and os.path.exists(json_name):
-        return True
-        
-    if os.path.exists(model_name + ".tmp"):
-        logger.info("Download läuft bereits in einem anderen Thread. Warte...")
-        for _ in range(120):
-            time.sleep(1)
-            if os.path.exists(model_name) and os.path.exists(json_name):
-                return True
+        voice_setting = cfg_live.get("audio", {}).get("voice", DEFAULT_TTS_VOICE)
 
-    # Parse voice id and quality
-    base_name = model_name.replace(".onnx", "")
-    parts = base_name.split("-")
-    if len(parts) >= 3:
-        voice_id = parts[1]
-        quality = parts[2]
-    else:
-        voice_id = "thorsten"
-        quality = "medium"
-        
-    logger.info(f"Downloading Piper TTS model {model_name}... Bitte warten.")
+    if voice_setting not in TTS_MODEL_SPECS:
+        voice_setting = DEFAULT_TTS_VOICE
+
+    spec = TTS_MODEL_SPECS[voice_setting]
+    model_dir = os.path.join(TTS_MODELS_DIR, spec.get("model_dir", voice_setting))
+    os.makedirs(model_dir, exist_ok=True)
+
+    all_exist = all(os.path.exists(os.path.join(model_dir, fname)) for fname in spec["files"])
+    if all_exist:
+        return True
+
+    logger.info(f"Lade Kokoro TTS Modell '{voice_setting}' herunter... Bitte warten.")
     try:
         import ssl
         import certifi
         try:
-            # Verwende die von pip installierte Zertifikatsdatenbank (certifi) fuer alle Downloads
             ssl._create_default_https_context = lambda: ssl.create_default_context(cafile=certifi.where())
         except Exception as e:
             logger.warning(f"Konnte Zertifikatsdatenbank nicht laden: {e}")
-            
-        # Lade in temporaere Dateien herunter
-        urllib.request.urlretrieve(f"https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/de/de_DE/{voice_id}/{quality}/{model_name}", model_name + ".tmp")
-        urllib.request.urlretrieve(f"https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/de/de_DE/{voice_id}/{quality}/{json_name}", json_name + ".tmp")
-        
-        # Umbenennen nach erfolgreichem Download (verhindert korrupte Modelle bei parallelem Zugriff)
-        os.rename(model_name + ".tmp", model_name)
-        os.rename(json_name + ".tmp", json_name)
-        
-        logger.info("Download abgeschlossen.")
-        
-        # Modell direkt in den RAM vorladen
+
+        for fname, url in spec["files"].items():
+            target_path = os.path.join(model_dir, fname)
+            if os.path.exists(target_path):
+                continue
+            tmp_path = target_path + ".tmp"
+            if os.path.exists(tmp_path):
+                logger.info(f"Download für {fname} läuft bereits. Warte...")
+                for _ in range(180):
+                    time.sleep(1)
+                    if os.path.exists(target_path):
+                        break
+                    if not os.path.exists(tmp_path):
+                        logger.warning(f"Paralleler Download für {fname} wurde abgebrochen. Starte neu...")
+                        break
+                if os.path.exists(target_path):
+                    continue
+            logger.info(f"Lade Datei {fname}...")
+            urllib.request.urlretrieve(url, tmp_path)
+            os.replace(tmp_path, target_path)
+
+        logger.info(f"Download für '{voice_setting}' abgeschlossen.")
+
+        # Direkt in den RAM vorladen
         try:
-            get_piper_voice(model_name)
-        except:
-            pass
-            
+            with tts_lock:
+                get_tts_engine(voice_setting)
+        except Exception as e:
+            logger.warning(f"Konnte Modell '{voice_setting}' nicht vorladen: {e}")
+
         return True
     except Exception as e:
-        logger.error(f"Fehler beim Herunterladen des Sprachmodells: {e}")
-        if os.path.exists(model_name + ".tmp"): os.remove(model_name + ".tmp")
-        if os.path.exists(json_name + ".tmp"): os.remove(json_name + ".tmp")
+        logger.error(f"Fehler beim Herunterladen des Sprachmodells '{voice_setting}': {e}")
+        for fname in spec["files"]:
+            tmp_path = os.path.join(model_dir, fname + ".tmp")
+            if os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
+        return False
+
+def _synthesize_segment_audio(engine: dict, segment_text: str, speed: float) -> np.ndarray:
+    ph = de_phonemize(segment_text, engine["vocab"])
+    if not ph:
+        return np.zeros(0, dtype=np.float32)
+
+    if engine["type"] == "kokoro_onnx":
+        audio, _ = engine["model"].create(
+            ph,
+            voice=engine["voice_name"],
+            speed=speed,
+            lang="de",
+            is_phonemes=True,
+            trim=True,
+        )
+        return np.asarray(audio, dtype=np.float32).squeeze()
+
+    vocab = engine["vocab"]
+    toks = [0] + [vocab[c] for c in ph if c in vocab] + [0]
+    if len(toks) <= 2:
+        return np.zeros(0, dtype=np.float32)
+    voices = engine["voices"]
+    style = voices[min(len(toks) - 2, len(voices) - 1)].reshape(1, 256)
+    audio = engine["session"].run(
+        None,
+        {
+            "tokens": np.array([toks], dtype=np.int64),
+            "style": style,
+            "speed": np.array([speed], dtype=np.float32),
+        },
+    )[0]
+    return np.asarray(audio, dtype=np.float32).squeeze()
+
+def _write_wav_int16(filepath: str, samples: np.ndarray, sample_rate: int = TTS_SAMPLE_RATE):
+    samples = np.asarray(samples, dtype=np.float32)
+    samples = np.clip(samples, -1.0, 1.0)
+    pcm = (samples * 32767.0).astype(np.int16)
+    with wave.open(filepath, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sample_rate)
+        wf.writeframes(pcm.tobytes())
+
+def _master_audio_for_speaker(in_wav: str, out_wav: str, gain_db: float = 3.0, voice_profile: str = "default", pitch_factor: float = 1.0) -> bool:
+    """Lautsprecher-Mastering: optionales Killian-Stil-Profil, Hochpass, sanfte Kompression, Limiter gegen Clipping."""
+    gain_db = max(-20.0, min(18.0, float(gain_db)))
+    if voice_profile == "killian":
+        pitch_chain = ""
+        if abs(pitch_factor - 1.0) > 1e-4:
+            pitch_chain = f"asetrate={int(TTS_SAMPLE_RATE * pitch_factor)},aresample=44100,atempo={1.0 / pitch_factor:.5f},"
+        af = (
+            f"{pitch_chain}"
+            f"highpass=f=75,"
+            f"equalizer=f=145:t=q:w=1.0:g=3.2,"
+            f"equalizer=f=720:t=q:w=1.1:g=-3.5,"
+            f"equalizer=f=3000:t=q:w=1.2:g=3.8,"
+            f"equalizer=f=5500:t=q:w=1.3:g=3.0,"
+            f"acompressor=threshold=-18dB:ratio=2.5:attack=10:release=120:makeup=2dB,"
+            f"volume={gain_db}dB,"
+            f"alimiter=limit=0.89:attack=5:release=50:level=disabled"
+        )
+    else:
+        af = (
+            f"highpass=f=80,"
+            f"acompressor=threshold=-18dB:ratio=2.5:attack=10:release=120:makeup=2dB,"
+            f"volume={gain_db}dB,"
+            f"alimiter=limit=0.89:attack=5:release=50:level=disabled"
+        )
+    try:
+        subprocess.run(
+            ["ffmpeg", "-y", "-i", in_wav, "-af", af, "-ar", "44100", "-ac", "1", out_wav],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        return os.path.exists(out_wav) and os.path.getsize(out_wav) > 0
+    except Exception as e:
+        logger.warning(f"FFmpeg-Mastering fehlgeschlagen, verwende unkomprimierte WAV: {e}")
         return False
 
 async def generate_tts(text, filename):
-    if not text or not text.strip(): return None
-    
-    if os.path.exists(filename):
-        try: os.remove(filename)
-        except Exception as e:
-            logger.exception("Unhandled exception ignored:")
-    
-    cfg_live = load_config()
-    try:
-        ensure_tts_model()
-        
-        voice_setting = cfg_live.get("audio", {}).get("voice", "de_DE-thorsten-medium")
-        model_name = voice_setting + ".onnx" if not voice_setting.endswith(".onnx") else voice_setting
+    if not text or not text.strip():
+        return None
 
-        # Sprechgeschwindigkeit berechnen (-10% bedeutet 10% langsamer)
-        rate_str = cfg_live.get("audio", {}).get("rate", "0%")
+    if os.path.exists(filename):
+        try:
+            os.remove(filename)
+        except Exception:
+            logger.exception("Unhandled exception ignored:")
+
+    cfg_live = load_config()
+    temp_wav = None
+    try:
+        voice_setting = cfg_live.get("audio", {}).get("voice", DEFAULT_TTS_VOICE)
+        if voice_setting not in TTS_MODEL_SPECS:
+            voice_setting = DEFAULT_TTS_VOICE
+
+        if not ensure_tts_model(voice_setting):
+            return None
+
+        # Sprechgeschwindigkeit berechnen (-2% bedeutet 2% ruhiger als normal)
+        rate_str = cfg_live.get("audio", {}).get("rate", "-2%")
         rate_val = 0
         if isinstance(rate_str, str) and "%" in rate_str:
             try:
                 rate_val = int(rate_str.replace("%", "").replace("+", "").strip())
-            except:
+            except ValueError:
                 pass
-                
-        # speed_factor: 1.0 = normal, 0.9 = 10% langsamer, 1.1 = 10% schneller
-        # Piper verwendet length_scale: > 1.0 = langsamer
-        speed_factor = 1.0 + (rate_val / 100.0)
-        if speed_factor <= 0.1: speed_factor = 0.1
-        length_scale = 1.0 / speed_factor
-        syn_config = SynthesisConfig(length_scale=length_scale)
+        speed = max(0.6, min(1.5, 1.0 + (rate_val / 100.0)))
 
-        temp_wav = "tts_temp.wav"
-        
         try:
-            voice = get_piper_voice(model_name)
-        except Exception as e:
-            logger.warning(f"Sprachmodell {model_name} ist defekt oder unvollständig. Erzwinge Neu-Download... ({e})")
-            if os.path.exists(model_name):
-                try: os.remove(model_name)
-                except: pass
-            
-            json_name = model_name + ".json"
-            if os.path.exists(json_name):
-                try: os.remove(json_name)
-                except: pass
-                
-            ensure_tts_model(voice_setting)
+            sentence_silence = float(cfg_live.get("audio", {}).get("sentence_silence_sec", 0.55))
+            if sentence_silence < 0:
+                sentence_silence = 0.0
+        except (TypeError, ValueError):
+            sentence_silence = 0.55
+
+        try:
+            gain_db = float(cfg_live.get("audio", {}).get("gain_db", 3.0))
+        except (TypeError, ValueError):
+            gain_db = 3.0
+
+        segments = split_tts_segments(text)
+        if not segments:
+            return None
+
+        # Kurzes Vor-/Nachlauf-Padding verhindert abgeschnittene Silben auf Bluetooth/ELA-Anlagen
+        pad = np.zeros(int(TTS_SAMPLE_RATE * 0.18), dtype=np.float32)
+        pause = np.zeros(int(TTS_SAMPLE_RATE * sentence_silence), dtype=np.float32)
+
+        def _synthesize_all():
             global global_voice, global_voice_name
-            global_voice = None
-            global_voice_name = None
-            voice = get_piper_voice(model_name)
-        
-        with wave.open(temp_wav, "wb") as wav_file:
-            voice.synthesize_wav(text, wav_file, syn_config=syn_config)
-            
-        if os.path.exists(temp_wav):
-            try:
-                sound = AudioSegment.from_file(temp_wav)
-                sound += cfg_live["audio"]["gain_db"]
-                sound.export(filename, format="wav")
-                os.remove(temp_wav)
-                return filename
-            except Exception as e:
-                logger.exception(f"FFmpeg fehlt oder Pydub Fehler! Verarbeitung abgebrochen. ()")
-                return None
-    except Exception as e:
-        logger.exception(f"TTS Fehler: ")
+            with tts_lock:
+                _get_tokenizer()
+                try:
+                    engine = get_tts_engine(voice_setting)
+                except Exception as e:
+                    logger.warning(f"Sprachmodell '{voice_setting}' defekt. Erzwinge Neu-Download... ({e})")
+                    spec = TTS_MODEL_SPECS[voice_setting]
+                    model_dir = os.path.join(TTS_MODELS_DIR, spec.get("model_dir", voice_setting))
+                    for fname in spec["files"]:
+                        p = os.path.join(model_dir, fname)
+                        if os.path.exists(p):
+                            try:
+                                os.remove(p)
+                            except OSError:
+                                pass
+                    global_voice = None
+                    global_voice_name = None
+                    ensure_tts_model(voice_setting)
+                    engine = get_tts_engine(voice_setting)
+
+                chunks = [pad]
+                for i, seg in enumerate(segments):
+                    seg_audio = _synthesize_segment_audio(engine, seg, speed=speed)
+                    if seg_audio.size > 0:
+                        if len(chunks) > 1 and sentence_silence > 0:
+                            chunks.append(pause)
+                        chunks.append(seg_audio)
+                if len(chunks) == 1:
+                    return None
+                chunks.append(pad)
+                return np.concatenate(chunks)
+
+        audio = await asyncio.to_thread(_synthesize_all)
+        if audio is None or audio.size == 0:
+            return None
+
+        fd, temp_wav = tempfile.mkstemp(suffix=".wav")
+        os.close(fd)
+        _write_wav_int16(temp_wav, audio, TTS_SAMPLE_RATE)
+
+        spec = TTS_MODEL_SPECS[voice_setting]
+        if _master_audio_for_speaker(
+            temp_wav,
+            filename,
+            gain_db=gain_db,
+            voice_profile=spec.get("eq_profile", "default"),
+            pitch_factor=spec.get("pitch_factor", 1.0),
+        ):
+            return filename
+
+        # Fallback: rohe WAV ohne Clipping kopieren
+        shutil.copyfile(temp_wav, filename)
+        return filename
+    except Exception:
+        logger.exception("TTS Fehler: ")
         return None
-    return None
+    finally:
+        if temp_wav and os.path.exists(temp_wav):
+            try:
+                os.remove(temp_wav)
+            except OSError:
+                pass
 
 # =============================================================================
 # 7. AUDIO WORKER
 # =============================================================================
 
 def play_file_blocking(filepath):
-    if not os.path.exists(filepath): return
+    if stop_event.is_set() or not os.path.exists(filepath):
+        return
     ensure_mixer()
-    if not pygame.mixer.get_init(): return
+    if not pygame.mixer.get_init():
+        return
     try:
         # Verwende Sound anstelle von music, um das Audio komplett in den RAM zu laden.
         # Dies verhindert abgehakte Wiedergabe (Stottern) auf schwachen Systemen (z.B. Raspberry Pi)
@@ -663,8 +983,11 @@ def play_file_blocking(filepath):
         sound = pygame.mixer.Sound(filepath)
         channel = sound.play()
         while channel.get_busy():
-            time.sleep(0.1)
-    except Exception as e:
+            if stop_event.is_set():
+                channel.stop()
+                break
+            time.sleep(0.05)
+    except Exception:
         logger.exception(f"Playback Fehler bei {filepath}: ")
 
 def worker_loop():
@@ -715,14 +1038,17 @@ def worker_loop():
                     logger.info(f"Spiele Gong Datei: {gong_file}")
                     play_file_blocking(gong_file)
                 
-                if stop_event.is_set():
+                if stop_event.wait(pause_sec):
                     alarm_queue.task_done()
                     continue
-                time.sleep(pause_sec)
                 
             if tts_thread:
                 # Warten, bis TTS-Generierung abgeschlossen ist, bevor die Durchsage startet
                 tts_thread.join()
+
+            if stop_event.is_set():
+                alarm_queue.task_done()
+                continue
 
             # Durchsage abspielen
             if sound_mode in ["full", "speech_only"] and text and play_file:
@@ -747,7 +1073,7 @@ def get_test_alarm_payload(mission_id: str) -> dict:
     return {
         "id": mission_id,
         "type": "T SONDERLAGE,\nTest Einsatz",
-        "additionalAddressInfo": "Burgplatz 1! Musterstadt",
+        "additionalAddressInfo": "Burgplatz 1, Musterstadt",
         "placeLAWZ": "Musterstadt",
         "description": "Test der Alarmdurchsage.",
         "is_test": True
@@ -1113,29 +1439,25 @@ def api_update_run(session_token: Optional[str] = Cookie(None)):
             elif os.path.exists(os.path.join(cwd, "log.json.bak")):
                 shutil.copy(os.path.join(cwd, "log.json.bak"), os.path.join(cwd, "log.json"))
 
-            # Sicherstellen, dass gitignore existiert und Logs enthält
+            # Sicherstellen, dass gitignore existiert und Logs sowie Modelle enthält
             gitignore_path = os.path.join(cwd, ".gitignore")
             ignore_content = ""
             if os.path.exists(gitignore_path):
-                with open(gitignore_path, "r") as f:
+                with open(gitignore_path, "r", encoding="utf-8") as f:
                     ignore_content = f.read()
-            if "log.json" not in ignore_content:
-                with open(gitignore_path, "a") as f:
-                    f.write("\nlog.json\nsystem.log\n")
-            
-            # Neue Abhängigkeiten installieren
-            logger.info("Installiere ggf. neue Abhängigkeiten...")
-            try:
-                subprocess.run([sys.executable, "-m", "pip", "install", "-r", "requirements.txt"], cwd=cwd, check=True)
-            except Exception as e:
-                logger.error(f"Fehler beim Installieren der Abhängigkeiten: {e}")
-            
-            logger.info("Update erfolgreich, starte neu...")
-            time.sleep(2)
-            
+            missing_ignores = [entry for entry in ("log.json", "system.log", "tts_models/") if entry not in ignore_content]
+            if missing_ignores:
+                with open(gitignore_path, "a", encoding="utf-8") as f:
+                    f.write("\n" + "\n".join(missing_ignores) + "\n")
+
             is_docker = os.path.exists("/.dockerenv")
             if is_docker:
-                logger.info("Docker Installation erkannt. Baue und starte Container neu...")
+                logger.info("Docker Installation erkannt. Installiere Abhängigkeiten und baue Container neu...")
+                try:
+                    subprocess.run([sys.executable, "-m", "pip", "install", "--no-cache-dir", "-r", "requirements.txt"], cwd=cwd, check=True)
+                except Exception as e:
+                    logger.error(f"Fehler beim Installieren der Abhängigkeiten im Container: {e}")
+                time.sleep(1)
                 try:
                     services = subprocess.check_output(["docker", "compose", "ps", "--services"], text=True, cwd=cwd).strip().split('\n')
                     services = [s for s in services if s]
@@ -1146,23 +1468,39 @@ def api_update_run(session_token: Optional[str] = Cookie(None)):
                 except Exception as ex:
                     logger.error(f"Fehler beim Docker Compose Build/Restart: {ex}")
                 os._exit(0)
+            elif platform.system() == "Windows":
+                logger.info("Windows Installation erkannt. Starte externes Update-Skript (vermeidet DLL-Sperren)...")
+                bat_start = os.path.join(cwd, "start_alarm_durchsage.bat")
+                vbs_start = os.path.join(cwd, "start_alarm_durchsage.vbs")
+                script_path = os.path.abspath(__file__)
+                if os.path.exists(bat_start):
+                    restart_cmd = f'start "" /min cmd /c "{bat_start}"'
+                elif os.path.exists(vbs_start):
+                    restart_cmd = f'wscript "{vbs_start}"'
+                else:
+                    restart_cmd = f'start "" /min "{sys.executable}" "{script_path}"'
+
+                update_bat = os.path.join(cwd, "update_restart.bat")
+                with open(update_bat, "w", encoding="utf-8") as bf:
+                    bf.write("@echo off\r\n")
+                    bf.write(f'cd /d "{cwd}"\r\n')
+                    bf.write("ping 127.0.0.1 -n 3 >nul\r\n")
+                    bf.write(f'"{sys.executable}" -m pip install -r requirements.txt\r\n')
+                    bf.write(f"{restart_cmd}\r\n")
+                    bf.write('del "%~f0"\r\n')
+
+                creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+                subprocess.Popen(["cmd", "/c", update_bat], cwd=cwd, creationflags=creation_flags, close_fds=True)
+                time.sleep(1)
+                os._exit(0)
             else:
-                logger.info("Native Installation erkannt. Installiere mögliche neue Abhängigkeiten...")
+                logger.info("Native Linux Installation erkannt. Installiere Abhängigkeiten und starte neu...")
                 try:
                     subprocess.run([sys.executable, "-m", "pip", "install", "-r", "requirements.txt"], check=True, cwd=cwd)
                 except Exception as ex:
                     logger.error(f"Fehler bei pip install: {ex}")
-                
-                if platform.system() == "Windows":
-                    vbs_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "start_alarm_durchsage.vbs")
-                    if os.path.exists(vbs_path):
-                        os.startfile(vbs_path)
-                        os._exit(0)
-                    else:
-                        subprocess.Popen([sys.executable, os.path.abspath(__file__)])
-                        os._exit(0)
-                else:
-                    os.execv(sys.executable, [sys.executable, os.path.abspath(__file__)])
+                time.sleep(2)
+                os.execv(sys.executable, [sys.executable, os.path.abspath(__file__)])
         except Exception as e:
             logger.exception(f"Fehler beim Update: ")
             # Auch bei Fehler Config zurückspielen
@@ -1250,7 +1588,7 @@ def api_manual_announce(req: AnnounceRequest):
     if is_alarm and req.stichwort:
         fake_payload = {
             "type": f"{req.stichwort}, {req.schlagwort or ''}".strip(", "),
-            "additionalAddressInfo": f"{req.strasse or ''}! {req.ort or ''}".strip(),
+            "additionalAddressInfo": f"{req.strasse or ''}, {req.ort or ''}".strip(" ,"),
             "placeLAWZ": req.gemeinde or "",
             "description": req.zusatzinfo or ""
         }
@@ -1259,7 +1597,7 @@ def api_manual_announce(req: AnnounceRequest):
     log_payload = {
         "type": "Manuelle Durchsage" if not is_alarm else f"Manuell: {req.stichwort}, {req.schlagwort or ''}",
         "gong_used": req.gong,
-        "additionalAddressInfo": req.text if not is_alarm else f"{req.strasse or ''}! {req.ort or ''}".strip(),
+        "additionalAddressInfo": req.text if not is_alarm else f"{req.strasse or ''}, {req.ort or ''}".strip(" ,"),
         "placeLAWZ": "" if not is_alarm else req.gemeinde or "",
         "description": req.text if not is_alarm else req.zusatzinfo or "",
         "durchsage_text": final_text
@@ -1282,7 +1620,7 @@ def api_settings_alarm_mode(req: AlarmModeRequest):
 
 @app.post("/api/test_alarm", dependencies=[Depends(verify_session)])
 def api_test_alarm():
-    global test_alarm_active_until
+    global test_alarm_active_until, active_timers
     with last_alarm_lock:
         test_alarm_active_until = time.time() + 300
 
@@ -1292,16 +1630,17 @@ def api_test_alarm():
     import random
     delay = random.randint(15, 30)
     
-    def delayed_trigger():
-        time.sleep(delay)
-        process_alarm_logic(data_dict)
-        
-    threading.Thread(target=delayed_trigger, daemon=True).start()
+    t = threading.Timer(delay, process_alarm_logic, args=(data_dict,))
+    t.daemon = True
+    with timers_lock:
+        active_timers = [timer for timer in active_timers if timer.is_alive()]
+        active_timers.append(t)
+    t.start()
     return {"status": "ok"}
 
 @app.delete("/api/queue", dependencies=[Depends(verify_session)])
 def api_clear_queue():
-    stop_event.set() 
+    stop_event.set()
     with alarm_queue.mutex:
         alarm_queue.queue.clear()
         
@@ -1314,12 +1653,14 @@ def api_clear_queue():
         active_timers.clear()
 
     if pygame.mixer.get_init():
-        pygame.mixer.music.stop()
-        try: pygame.mixer.music.unload()
-        except Exception as e:
+        try:
+            pygame.mixer.stop()
+            pygame.mixer.music.stop()
+            pygame.mixer.music.unload()
+        except Exception:
             logger.exception("Unhandled exception ignored:")
     
-    logger.info(f"Warteschlange gelöscht! {count} aktive Timer beendet.")
+    logger.info(f"Warteschlange gelöscht! Alle laufenden Sounds gestoppt und {count} aktive Timer beendet.")
     return {"status": "Stopped", "cancelled_timers": count}
 
 @app.get("/api/audio_devices", dependencies=[Depends(verify_admin_session)])
@@ -1772,14 +2113,14 @@ if __name__ == "__main__":
     logger.info("--- ALARM SERVER GESTARTET ---")
     
     def init_background():
-        ensure_tts_model()
-        # Preload ins RAM, wenn es existiert
         cfg = load_config()
-        voice_setting = cfg.get("audio", {}).get("voice", "de_DE-thorsten-medium")
-        model_name = voice_setting + ".onnx" if not voice_setting.endswith(".onnx") else voice_setting
-        if os.path.exists(model_name):
-            try: get_piper_voice(model_name)
-            except: pass
+        voice_setting = cfg.get("audio", {}).get("voice", DEFAULT_TTS_VOICE)
+        if ensure_tts_model(voice_setting):
+            try:
+                with tts_lock:
+                    get_tts_engine(voice_setting)
+            except Exception as e:
+                logger.warning(f"Vorladen des Sprachmodells '{voice_setting}' fehlgeschlagen: {e}")
             
     # Sprachmodell beim Start sicherstellen, damit es offline verfügbar ist
     threading.Thread(target=init_background, daemon=True).start()
