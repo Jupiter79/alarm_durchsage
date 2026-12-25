@@ -356,3 +356,77 @@ footer {
     color: #c62828 !important;
     font-weight: 500;
 }
+
+/* TTS Modus Karten & Datenschutz Hover-Popover */
+.tts-mode-card {
+    border: 2px solid var(--card-border);
+    border-radius: 12px;
+    padding: 18px;
+    background: #fff;
+    cursor: pointer;
+    transition: border-color 0.18s ease, box-shadow 0.18s ease, background-color 0.18s ease;
+    display: flex;
+    flex-direction: column;
+    position: relative;
+}
+.tts-mode-card:hover {
+    border-color: #b0bec5;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.06);
+}
+.tts-mode-card.selected {
+    border-color: var(--primary-color);
+    background-color: #fff8f8;
+    box-shadow: 0 6px 18px rgba(211, 47, 47, 0.12);
+}
+
+.tts-privacy-hover {
+    position: relative;
+    display: inline-block;
+    width: fit-content;
+}
+.tts-privacy-trigger {
+    font-size: 0.8rem;
+    color: #6c757d;
+    border-bottom: 1px dotted #6c757d;
+    cursor: help;
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 0;
+}
+.tts-privacy-trigger:hover {
+    color: #343a40;
+    border-bottom-color: #343a40;
+}
+.tts-privacy-popover {
+    display: none;
+    position: absolute;
+    left: 0;
+    bottom: calc(100% + 4px);
+    width: min(440px, 85vw);
+    background: #ffffff;
+    color: #212529;
+    border: 1px solid #ced4da;
+    border-radius: 10px;
+    padding: 12px 14px;
+    font-size: 0.8rem;
+    line-height: 1.45;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.16);
+    z-index: 1050;
+}
+.tts-privacy-popover::after {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: -10px;
+    height: 10px;
+}
+.tts-privacy-popover code {
+    word-break: break-all;
+    font-size: 0.75rem;
+}
+.tts-privacy-hover:hover .tts-privacy-popover,
+.tts-privacy-hover:focus-within .tts-privacy-popover,
+.tts-privacy-hover.open .tts-privacy-popover {
+    display: block;
+}

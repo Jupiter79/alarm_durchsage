@@ -1,6 +1,9 @@
 let currentSessionToken = null;
 let currentConfig = null;
 let originalVoice = null;
+let originalTtsMode = null;
+let pendingTtsModeSelected = true;
+let selectedSetupTtsMode = null;
 
 // --- Initialization & Auth ---
 document.addEventListener('DOMContentLoaded', () => {
@@ -25,7 +28,7 @@ document.addEventListener('DOMContentLoaded', () => {
             if (res.ok) {
                 const data = await res.json();
                 localStorage.setItem('durchsage_pwd', pwd);
-                handleLoginSuccess(data.password_changed, data.role || 'admin');
+                handleLoginSuccess(data.password_changed, data.role || 'admin', data.tts_mode_selected);
             } else {
                 showLoginError('Falsches Passwort.');
             }
@@ -52,8 +55,12 @@ document.addEventListener('DOMContentLoaded', () => {
             });
             if (res.ok) {
                 localStorage.setItem('durchsage_pwd', pwd1);
-                showView('view-app');
-                initApp();
+                if (!pendingTtsModeSelected) {
+                    showView('view-select-tts-mode');
+                } else {
+                    showView('view-app');
+                    initApp();
+                }
             } else {
                 showCpError('Fehler beim Speichern.');
             }
@@ -254,7 +261,7 @@ async function checkAuth() {
         const res = await fetch('/api/auth_status');
         const data = await res.json();
         if (data.authenticated) {
-            handleLoginSuccess(data.password_changed, data.role || 'admin');
+            handleLoginSuccess(data.password_changed, data.role || 'admin', data.tts_mode_selected);
             return;
         }
     } catch (e) {
@@ -271,7 +278,7 @@ async function checkAuth() {
             });
             if (loginRes.ok) {
                 const data = await loginRes.json();
-                handleLoginSuccess(data.password_changed, data.role || 'admin');
+                handleLoginSuccess(data.password_changed, data.role || 'admin', data.tts_mode_selected);
                 return;
             } else {
                 localStorage.removeItem('durchsage_pwd');
@@ -286,12 +293,66 @@ async function checkAuth() {
 
 window.currentRole = 'admin';
 
-function handleLoginSuccess(passwordChanged, role) {
+window.selectSetupTtsMode = function (mode) {
+    selectedSetupTtsMode = mode;
+    document.querySelectorAll('#view-select-tts-mode .tts-mode-card').forEach(card => {
+        const isMatch = card.getAttribute('data-tts-mode') === mode;
+        card.classList.toggle('selected', isMatch);
+        const radio = card.querySelector('input[type="radio"]');
+        if (radio) radio.checked = isMatch;
+    });
+    const btn = document.getElementById('btn-confirm-tts-mode');
+    if (btn) btn.disabled = false;
+    const err = document.getElementById('tts-mode-error');
+    if (err) err.style.display = 'none';
+};
+
+window.confirmSetupTtsMode = async function () {
+    if (!selectedSetupTtsMode) return;
+    const btn = document.getElementById('btn-confirm-tts-mode');
+    const err = document.getElementById('tts-mode-error');
+    const oldText = btn.innerHTML;
+    btn.disabled = true;
+    btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin me-2"></i>Richte Sprachmodus ein... (Bibliothek/Modell wird ggf. heruntergeladen)';
+    if (err) err.style.display = 'none';
+    try {
+        const res = await fetch('/api/tts_mode', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ mode: selectedSetupTtsMode })
+        });
+        if (res.ok) {
+            pendingTtsModeSelected = true;
+            showView('view-app');
+            initApp();
+        } else {
+            let detail = 'Fehler beim Einrichten des Sprachmodus.';
+            try { const d = await res.json(); if (d.detail) detail = d.detail; } catch (e) { }
+            if (err) { err.innerText = detail; err.style.display = 'block'; }
+            btn.disabled = false;
+            btn.innerHTML = oldText;
+        }
+    } catch (e) {
+        if (err) { err.innerText = 'Netzwerkfehler beim Einrichten des Sprachmodus.'; err.style.display = 'block'; }
+        btn.disabled = false;
+        btn.innerHTML = oldText;
+    }
+};
+
+function handleLoginSuccess(passwordChanged, role, ttsModeSelected = true) {
     window.currentRole = role;
+    pendingTtsModeSelected = (role !== 'admin') ? true : Boolean(ttsModeSelected);
+
     if (!passwordChanged && role === 'admin') {
         showView('view-change-password');
-    } else {
-        if (role === 'user') {
+        return;
+    }
+    if (!pendingTtsModeSelected && role === 'admin') {
+        showView('view-select-tts-mode');
+        return;
+    }
+
+    if (role === 'user') {
             const configTab = document.getElementById('nav-item-config');
             if (configTab) configTab.style.display = 'none';
             const internetTab = document.getElementById('nav-item-internet');
@@ -326,7 +387,6 @@ function handleLoginSuccess(passwordChanged, role) {
         }
         showView('view-app');
         initApp();
-    }
 }
 
 async function logout() {
@@ -476,8 +536,13 @@ async function initApp() {
 
 async function clearQueue() {
     try {
+        const preview = document.getElementById('audio-preview');
+        if (preview) {
+            preview.pause();
+            preview.currentTime = 0;
+        }
         const res = await fetch('/api/queue', { method: 'DELETE' });
-        if (res.ok) alert('Alle Ausgaben (inkl. Sprachausgabe und Gongs) gestoppt!');
+        if (res.ok) alert('Alle Ausgaben (inkl. Sprachausgabe, Gongs und Wiederholungen) gestoppt!');
     } catch (e) { }
 }
 
@@ -503,6 +568,7 @@ async function loadConfig() {
         if (res.ok) {
             currentConfig = await res.json();
             originalVoice = currentConfig.audio ? currentConfig.audio.voice : null;
+            originalTtsMode = currentConfig.audio ? (currentConfig.audio.tts_mode || 'local') : 'local';
 
             try {
                 const devRes = await fetch('/api/audio_devices');
@@ -646,7 +712,10 @@ function renderConfigEditor() {
     // Audio
     html += '<div class="config-group"><h5 class="text-primary mb-3">🔊 Audio & Sprachausgabe</h5>';
 
-    const voices = [
+    const audioCfg = currentConfig.audio || {};
+    const activeTtsMode = audioCfg.tts_mode === 'external' ? 'external' : 'local';
+    const extVoice = audioCfg.external_voice || (activeTtsMode === 'external' && audioCfg.voice && !audioCfg.voice.startsWith('de_DE-') ? audioCfg.voice : 'de-DE-KillianNeural');
+    const locVoiceCandidates = [
         { val: "de_DE-thorsten-medium", label: "Thorsten (Männlich, Standard, Empfohlen)" },
         { val: "de_DE-thorsten-high", label: "Thorsten (Männlich, Höchste Qualität, langsamer)" },
         { val: "de_DE-thorsten-low", label: "Thorsten (Männlich, Schnell)" },
@@ -656,43 +725,155 @@ function renderConfigEditor() {
         { val: "de_DE-karlsson-low", label: "Karlsson (Männlich, Schnell)" },
         { val: "de_DE-eva_k-x_low", label: "Eva K (Weiblich, Sehr Schnell)" }
     ];
-    let voiceFound = voices.some(v => v.val === currentConfig.audio.voice);
-    if (!voiceFound) {
-        currentConfig.audio.voice = "de_DE-thorsten-medium";
+    let locVoice = audioCfg.local_voice || (locVoiceCandidates.some(v => v.val === audioCfg.voice) ? audioCfg.voice : 'de_DE-thorsten-medium');
+    if (!locVoiceCandidates.some(v => v.val === locVoice)) {
+        locVoice = 'de_DE-thorsten-medium';
     }
-    
+    const extRate = audioCfg.external_rate || (activeTtsMode === 'external' ? audioCfg.rate : '-10%') || '-10%';
+    const locRate = audioCfg.local_rate || (activeTtsMode === 'local' ? audioCfg.rate : '-30%') || '-30%';
+
     let voiceOptionsHtml = '';
-    voices.forEach(v => {
-        voiceOptionsHtml += `<option value="${v.val}" ${v.val === currentConfig.audio.voice ? 'selected' : ''}>${v.label}</option>`;
+    locVoiceCandidates.forEach(v => {
+        voiceOptionsHtml += `<option value="${v.val}" ${v.val === locVoice ? 'selected' : ''}>${v.label}</option>`;
     });
 
     html += `
         <div class="mb-3">
+            <label class="form-label fw-bold">Sprachmodus</label>
+            <div class="row g-2">
+                <div class="col-md-6">
+                    <div class="tts-mode-card h-100 ${activeTtsMode === 'external' ? 'selected' : ''}" data-config-tts-mode="external" onclick="onConfigTtsModeChange('external')">
+                        <div class="d-flex justify-content-between align-items-start mb-1">
+                            <span class="fw-bold text-dark"><i class="fa-solid fa-cloud text-primary me-2"></i>Extern (Bing TTS API)</span>
+                            <input class="form-check-input mt-1" type="radio" name="config_tts_mode" data-path="audio.tts_mode" value="external" ${activeTtsMode === 'external' ? 'checked' : ''}>
+                        </div>
+                        <div class="small text-muted mb-2">Sehr schnelle Generierung und sehr gute Sprache (<code>edge-tts</code>).</div>
+                        <div class="tts-privacy-hover mt-auto" onclick="event.stopPropagation(); this.classList.toggle('open');">
+                            <span class="tts-privacy-trigger"><i class="fa-solid fa-circle-info me-1"></i>Datenschutz &amp; Haftung (Info)</span>
+                            <div class="tts-privacy-popover">
+                                <div class="fw-bold mb-1">Hinweis zur Datenverarbeitung (Extern)</div>
+                                <p class="mb-2">
+                                    Die Textdaten werden zur Echtzeit-Umwandlung verschlüsselt an Server von Microsoft gesendet
+                                    (Ziel-URL: <code>wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1</code>).
+                                    Es werden Daten an Drittanbieter weitergegeben.
+                                </p>
+                                <p class="mb-2">
+                                    Laut Microsoft-Dokumentation zu den Prebuilt Neural Voices werden weder eingegebener Text noch generiertes Audio dauerhaft in Microsoft-Logs gespeichert:
+                                    <a href="https://learn.microsoft.com/en-us/azure/foundry/responsible-ai/speech-service/text-to-speech/data-privacy-security#how-do-text-to-speech-services-process-data" target="_blank" rel="noopener noreferrer">Microsoft Speech Data Privacy</a>,
+                                    <a href="https://learn.microsoft.com/en-us/legal/microsoft-edge/privacy#read-aloud" target="_blank" rel="noopener noreferrer">Edge Privacy Whitepaper (Read Aloud)</a>,
+                                    <a href="https://privacy.microsoft.com/de-de/privacystatement#mainpersonaldataweprocessmodule" target="_blank" rel="noopener noreferrer">Microsoft-Datenschutzerklärung</a>.
+                                </p>
+                                <p class="mb-0 text-danger fw-semibold">
+                                    Du bist zu 100 % selbst für die Datenverarbeitung verantwortlich. Es wird absolut keine Haftung übernommen.
+                                </p>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                <div class="col-md-6">
+                    <div class="tts-mode-card h-100 ${activeTtsMode === 'local' ? 'selected' : ''}" data-config-tts-mode="local" onclick="onConfigTtsModeChange('local')">
+                        <div class="d-flex justify-content-between align-items-start mb-1">
+                            <span class="fw-bold text-dark"><i class="fa-solid fa-shield-halved text-success me-2"></i>Lokal (Offline / Piper)</span>
+                            <input class="form-check-input mt-1" type="radio" name="config_tts_mode" data-path="audio.tts_mode" value="local" ${activeTtsMode === 'local' ? 'checked' : ''}>
+                        </div>
+                        <div class="small text-muted">Keine Daten wandern nach draußen. Die Aussprache ist bei vielen Wörtern nicht gut und oftmals nicht ganz verständlich.</div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div id="tts-voice-external-box" class="mb-3" style="display:${activeTtsMode === 'external' ? 'block' : 'none'};">
+            <label class="form-label fw-bold">Microsoft TTS Stimme</label>
+            <input type="text" class="form-control" id="input-external-voice" list="edge-voices-list" value="${extVoice}">
+            <datalist id="edge-voices-list">
+                <option value="de-DE-KillianNeural"></option>
+                <option value="de-DE-ConradNeural"></option>
+                <option value="de-DE-KatjaNeural"></option>
+                <option value="de-DE-AmalaNeural"></option>
+                <option value="de-AT-JonasNeural"></option>
+                <option value="de-AT-IngridNeural"></option>
+            </datalist>
+            <div class="form-text">
+                Standardmäßig <code>de-DE-KillianNeural</code> (sehr deutliche deutsche männliche Stimme).
+                <a href="https://learn.microsoft.com/de-de/azure/ai-services/speech-service/language-support?tabs=tts" target="_blank" class="ms-1 fw-bold text-decoration-none"><i class="fa-solid fa-link me-1"></i>Liste aller Stimmen ansehen</a>
+            </div>
+        </div>
+
+        <div id="tts-voice-local-box" class="mb-3" style="display:${activeTtsMode === 'local' ? 'block' : 'none'};">
             <label class="form-label fw-bold">Offline TTS Stimme (Piper)</label>
-            <select class="form-select" data-path="audio.voice">
+            <select class="form-select" id="input-local-voice">
                 ${voiceOptionsHtml}
             </select>
-            <div class="form-text">Wähle die Stimme für die Offline-Sprachausgabe aus. Beim Speichern wird das ca. 60MB große Sprachmodell automatisch im Hintergrund heruntergeladen!</div>
+            <div class="form-text">Wähle die Stimme für die Offline-Sprachausgabe aus. Beim Speichern wird das ca. 60 MB große Sprachmodell automatisch im Hintergrund heruntergeladen.</div>
             <div class="form-text mt-2">
-                <i class="fa-solid fa-circle-info text-primary"></i> <b>Hinweis zur Qualität:</b> 
-                "Schnell" (Low) bzw. "Langsam" (High) im Namen der Stimme bezieht sich <b>nicht</b> auf die Sprechgeschwindigkeit, sondern auf die Audio-Qualität und Rechenzeit. 
-                "High"-Modelle klingen am natürlichsten, brauchen aber länger zum Generieren der Audiodatei. Für schwache Hardware (z.B. Raspberry Pi) werden "Low"-Modelle empfohlen.
+                <i class="fa-solid fa-circle-info text-primary"></i> <b>Hinweis zur Qualität:</b>
+                "Schnell" (Low) bzw. "Langsam" (High) im Namen der Stimme bezieht sich <b>nicht</b> auf die Sprechgeschwindigkeit, sondern auf die Audio-Qualität und Rechenzeit.
+                Für schwache Hardware (z.B. Raspberry Pi) werden "Low"- oder "Medium"-Modelle empfohlen.
             </div>
         </div>
     `;
-    html += createInput('Sprech-Geschwindigkeit', 'audio.rate', currentConfig.audio.rate, 'text', 'Wie schnell soll gesprochen werden? Verwende Prozentwerte mit Plus/Minus. Z.B. "-10%" bedeutet 10% langsamer als normal (besser verständlich). "+10%" wäre schneller.');
-    html += createInput('Lautstärkeanhebung (dB)', 'audio.gain_db', currentConfig.audio.gain_db, 'number', 'Um wie viel Dezibel (dB) soll die berechnete Sprachausgabe lauter gemacht werden? "9" bedeutet deutlich lauter. Wenn es übersteuert (krächzt), setze den Wert tiefer (z.B. 4).');
-    html += createInput('Pause nach Gong (Sekunden)', 'audio.gong_pause_sec', currentConfig.audio.gong_pause_sec, 'number', 'Wie viele Sekunden Stille sollen zwischen dem Ende des Gongs und dem Start der Sprachansage vergehen? (Empfohlen: 1 oder 1.5)');
-    html += createSelect('Audio Ausgabe-Gerät', 'audio.output_device', currentConfig.audio.output_device || '', availableAudioDevices, 'Wähle den System-Lautsprecherausgang. Empfehlung: Am Raspberry Pi den nativen Aux-Ausgang (oft "bcm2835 ALSA" oder "Headphones") verwenden. Je nach Anlage wird hierfür oft ein "AUX auf Cinch" Kabeladapter benötigt. ACHTUNG: Bei Änderung muss das Programm neu gestartet werden!');
+    html += `<input type="hidden" id="input-active-voice" data-path="audio.voice" value="${activeTtsMode === 'external' ? extVoice : locVoice}">`;
+    html += createInput('Sprech-Geschwindigkeit', 'audio.rate', activeTtsMode === 'external' ? extRate : locRate, 'text', 'Wie schnell soll gesprochen werden? Verwende Prozentwerte mit Plus/Minus. Z.B. "-10%" bedeutet 10% langsamer als normal (besser verständlich). "+10%" wäre schneller.');
+    html += createInput('Lautstärkeanhebung (dB)', 'audio.gain_db', audioCfg.gain_db, 'number', 'Um wie viel Dezibel (dB) soll die berechnete Sprachausgabe lauter gemacht werden? "9" bedeutet deutlich lauter. Wenn es übersteuert (krächzt), setze den Wert tiefer (z.B. 4).');
+    html += createInput('Pause nach Gong (Sekunden)', 'audio.gong_pause_sec', audioCfg.gong_pause_sec, 'number', 'Wie viele Sekunden Stille sollen zwischen dem Ende des Gongs und dem Start der Sprachansage vergehen? (Empfohlen: 1 oder 1.5)');
+    html += createSelect('Audio Ausgabe-Gerät', 'audio.output_device', audioCfg.output_device || '', availableAudioDevices, 'Wähle den System-Lautsprecherausgang. Empfehlung: Am Raspberry Pi den nativen Aux-Ausgang (oft "bcm2835 ALSA" oder "Headphones") verwenden. Je nach Anlage wird hierfür oft ein "AUX auf Cinch" Kabeladapter benötigt. ACHTUNG: Bei Änderung muss das Programm neu gestartet werden!');
     html += '<button type="button" class="btn btn-outline-danger px-4" onclick="triggerTestAlarm()" title="Löst einen Einsatz inklusive geplanten Wiederholungen aus"><i class="fa-solid fa-bell me-2"></i>Test-Einsatz simulieren</button>';
     html += '<div class="text-muted small mt-2">Hinweis: Der Alarm startet nach dem Klick zufällig innerhalb der nächsten 15 bis 30 Sekunden, um einen echten Einsatzaufbau zu simulieren.</div>';
-    html += '<div class="alert alert-secondary mt-3 mb-0 border-0" style="font-size: 0.85rem;">' +
-        '<i class="fa-solid fa-shield-halved me-2"></i>' +
-        '<strong>Hinweis zum Datenschutz (TTS):</strong> ' +
-        'Zur Generierung der gesprochenen Texte (TTS) wird das Paket <code>piper-tts</code> verwendet. ' +
-        'Die Audio-Generierung erfolgt vollständig <strong>lokal und offline</strong>. Es werden keine Audiodaten oder Texte in die Cloud gesendet.' +
-        '</div>';
+    html += `<div id="tts-privacy-summary" class="alert alert-secondary mt-3 mb-0 border-0" style="font-size: 0.85rem;">` +
+        (activeTtsMode === 'external'
+            ? '<i class="fa-solid fa-cloud me-2"></i><strong>Aktiver Sprachmodus: Extern (Bing / <code>edge-tts</code>).</strong> Bibliotheken werden automatisch verwaltet und bei Bedarf selbstständig aktualisiert. Details zum Datenschutz siehe Info-Hinweis oben.'
+            : '<i class="fa-solid fa-shield-halved me-2"></i><strong>Aktiver Sprachmodus: Lokal (Offline / <code>piper-tts</code>).</strong> Die Audio-Generierung erfolgt vollständig <strong>lokal und offline</strong>. Es werden keine Audiodaten oder Texte in die Cloud gesendet.') +
+        `</div>`;
     html += '</div>';
+
+    window.onConfigTtsModeChange = function (mode) {
+        if (!currentConfig.audio) currentConfig.audio = {};
+        const prevMode = currentConfig.audio.tts_mode || 'local';
+        const rateInput = document.querySelector('#form-config input[data-path="audio.rate"]');
+        const extVoiceEl = document.getElementById('input-external-voice');
+        const locVoiceEl = document.getElementById('input-local-voice');
+        const activeVoiceEl = document.getElementById('input-active-voice');
+
+        if (prevMode === 'external') {
+            if (extVoiceEl) currentConfig.audio.external_voice = extVoiceEl.value.trim();
+            if (rateInput) currentConfig.audio.external_rate = rateInput.value.trim();
+        } else {
+            if (locVoiceEl) currentConfig.audio.local_voice = locVoiceEl.value;
+            if (rateInput) currentConfig.audio.local_rate = rateInput.value.trim();
+        }
+
+        currentConfig.audio.tts_mode = mode;
+        document.querySelectorAll('#form-config .tts-mode-card').forEach(card => {
+            const isMatch = card.getAttribute('data-config-tts-mode') === mode;
+            card.classList.toggle('selected', isMatch);
+            const radio = card.querySelector('input[type="radio"]');
+            if (radio) radio.checked = isMatch;
+        });
+
+        const extBox = document.getElementById('tts-voice-external-box');
+        const locBox = document.getElementById('tts-voice-local-box');
+        if (extBox) extBox.style.display = mode === 'external' ? 'block' : 'none';
+        if (locBox) locBox.style.display = mode === 'local' ? 'block' : 'none';
+
+        if (mode === 'external') {
+            const v = currentConfig.audio.external_voice || 'de-DE-KillianNeural';
+            if (extVoiceEl) extVoiceEl.value = v;
+            if (activeVoiceEl) activeVoiceEl.value = v;
+            if (rateInput) rateInput.value = currentConfig.audio.external_rate || '-10%';
+        } else {
+            const v = currentConfig.audio.local_voice || 'de_DE-thorsten-medium';
+            if (locVoiceEl) locVoiceEl.value = v;
+            if (activeVoiceEl) activeVoiceEl.value = v;
+            if (rateInput) rateInput.value = currentConfig.audio.local_rate || '-30%';
+        }
+
+        const summary = document.getElementById('tts-privacy-summary');
+        if (summary) {
+            summary.innerHTML = mode === 'external'
+                ? '<i class="fa-solid fa-cloud me-2"></i><strong>Aktiver Sprachmodus: Extern (Bing / <code>edge-tts</code>).</strong> Bibliotheken werden automatisch verwaltet und bei Bedarf selbstständig aktualisiert. Details zum Datenschutz siehe Info-Hinweis oben.'
+                : '<i class="fa-solid fa-shield-halved me-2"></i><strong>Aktiver Sprachmodus: Lokal (Offline / <code>piper-tts</code>).</strong> Die Audio-Generierung erfolgt vollständig <strong>lokal und offline</strong>. Es werden keine Audiodaten oder Texte in die Cloud gesendet.';
+        }
+    };
 
     // Repeat Alert
     html += '<div class="config-group"><h5 class="text-primary mb-3">🔁 Alarm Wiederholungen</h5>';
@@ -762,6 +943,7 @@ async function saveConfig() {
     const data = JSON.parse(JSON.stringify(currentConfig));
 
     document.querySelectorAll('#form-config input[data-path], #form-config select[data-path]').forEach(el => {
+        if (el.type === 'radio' && !el.checked) return;
         const path = el.getAttribute('data-path');
         let val = el.value;
         if (el.type === 'number') val = Number(val);
@@ -781,6 +963,24 @@ async function saveConfig() {
         }
     });
 
+    // Aktive Stimme & Rate passend zum gewählten Sprachmodus übernehmen
+    if (currentConfig.audio) {
+        const modeRadio = document.querySelector('#form-config input[type="radio"][data-path="audio.tts_mode"]:checked');
+        const mode = modeRadio ? modeRadio.value : (currentConfig.audio.tts_mode || 'local');
+        currentConfig.audio.tts_mode = mode;
+        const extVoiceEl = document.getElementById('input-external-voice');
+        const locVoiceEl = document.getElementById('input-local-voice');
+        if (extVoiceEl && extVoiceEl.value.trim()) currentConfig.audio.external_voice = extVoiceEl.value.trim();
+        if (locVoiceEl && locVoiceEl.value) currentConfig.audio.local_voice = locVoiceEl.value;
+        if (mode === 'external') {
+            currentConfig.audio.voice = currentConfig.audio.external_voice || 'de-DE-KillianNeural';
+            currentConfig.audio.external_rate = currentConfig.audio.rate || '-10%';
+        } else {
+            currentConfig.audio.voice = currentConfig.audio.local_voice || 'de_DE-thorsten-medium';
+            currentConfig.audio.local_rate = currentConfig.audio.rate || '-30%';
+        }
+    }
+
     ['keyword_mapping', 'abbreviations', 'address_replacements'].forEach(dictName => {
         const newDict = {};
         document.querySelectorAll(`.dict-row[data-path="text_processing.${dictName}"]`).forEach(row => {
@@ -793,8 +993,9 @@ async function saveConfig() {
 
     let toast = document.getElementById("dl-toast");
     const voiceChanged = originalVoice && currentConfig.audio && (originalVoice !== currentConfig.audio.voice);
+    const modeChanged = originalTtsMode && currentConfig.audio && (originalTtsMode !== currentConfig.audio.tts_mode);
 
-    if (voiceChanged) {
+    if (voiceChanged || modeChanged) {
         if (!toast) {
             toast = document.createElement("div");
             toast.id = "dl-toast";
@@ -807,7 +1008,7 @@ async function saveConfig() {
             toast.style.borderRadius = "8px";
             toast.style.boxShadow = "0 4px 6px rgba(0,0,0,0.1)";
             toast.style.zIndex = "9999";
-            toast.innerHTML = '<i class="fa-solid fa-spinner fa-spin me-2"></i> Konfiguration wird gespeichert... (Modell-Download kann einige Sekunden dauern)';
+            toast.innerHTML = '<i class="fa-solid fa-spinner fa-spin me-2"></i> Konfiguration wird gespeichert... (Bibliothek-/Modell-Download kann einige Sekunden dauern)';
             document.body.appendChild(toast);
         }
         toast.style.display = "block";
@@ -822,6 +1023,7 @@ async function saveConfig() {
         if (toast) toast.style.display = "none";
         if (res.ok) {
             originalVoice = currentConfig.audio ? currentConfig.audio.voice : null;
+            originalTtsMode = currentConfig.audio ? currentConfig.audio.tts_mode : null;
             // alert('Konfiguration gespeichert!'); // Remove alert if we are going to restart anyway, or keep it? The alert might block the restart. Let's keep it but they have to click ok. Actually, let's keep it.
             alert('Konfiguration gespeichert!');
             return true;

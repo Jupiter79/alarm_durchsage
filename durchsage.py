@@ -22,8 +22,8 @@ import requests
 import socketio
 import urllib.request
 import wave
-from piper.voice import PiperVoice
-from piper.config import SynthesisConfig
+import importlib
+import tempfile
 import uvicorn
 from pydub import AudioSegment
 import pygame
@@ -40,6 +40,21 @@ import webbrowser
 
 CONFIG_FILE = "config.json"
 
+DEFAULT_EXTERNAL_VOICE = "de-DE-KillianNeural"
+DEFAULT_EXTERNAL_RATE = "-10%"
+DEFAULT_LOCAL_VOICE = "de_DE-thorsten-medium"
+DEFAULT_LOCAL_RATE = "-30%"
+VALID_PIPER_VOICES = [
+    "de_DE-thorsten-medium",
+    "de_DE-thorsten-high",
+    "de_DE-thorsten-low",
+    "de_DE-kerstin-low",
+    "de_DE-pavoque-low",
+    "de_DE-ramona-low",
+    "de_DE-karlsson-low",
+    "de_DE-eva_k-x_low"
+]
+
 def load_config():
     if not os.path.exists(CONFIG_FILE):
         default_cfg = {
@@ -48,7 +63,19 @@ def load_config():
             "ui": {"port": 8122, "password": "122", "user_hash": "", "password_changed": False, "alarm_mode": "full"},
             "credentials": {"base_url": "https://feuerwehr.einsatz.or.at", "username": "", "password": ""},
             "connection": {"reconnect_hours": 19},
-            "audio": {"voice": "de_DE-thorsten-medium", "gain_db": 9, "rate": "-30%", "gong_pause_sec": 1, "output_device": ""},
+            "audio": {
+                "tts_mode": "local",
+                "tts_mode_selected": False,
+                "voice": DEFAULT_LOCAL_VOICE,
+                "rate": DEFAULT_LOCAL_RATE,
+                "external_voice": DEFAULT_EXTERNAL_VOICE,
+                "external_rate": DEFAULT_EXTERNAL_RATE,
+                "local_voice": DEFAULT_LOCAL_VOICE,
+                "local_rate": DEFAULT_LOCAL_RATE,
+                "gain_db": 9,
+                "gong_pause_sec": 1,
+                "output_device": ""
+            },
             "logging": {"file": "log.json", "retention_days": 365},
             "gongs": [
                 {"id": 1, "name": "Einsatz", "is_alarm": True},
@@ -83,25 +110,54 @@ def load_config():
 
     with open(CONFIG_FILE, "r", encoding="utf-8") as f:
         c = json.load(f)
-        
+
     config_changed = False
-    
-    voice = c.get("audio", {}).get("voice", "")
-    valid_voices = [
-        "de_DE-thorsten-medium",
-        "de_DE-thorsten-high",
-        "de_DE-thorsten-low",
-        "de_DE-kerstin-low",
-        "de_DE-pavoque-low",
-        "de_DE-ramona-low",
-        "de_DE-karlsson-low",
-        "de_DE-eva_k-x_low"
-    ]
-    if voice not in valid_voices:
-        if "audio" not in c: c["audio"] = {}
-        c["audio"]["voice"] = "de_DE-thorsten-medium"
+
+    if "audio" not in c or not isinstance(c["audio"], dict):
+        c["audio"] = {}
         config_changed = True
-        
+    audio = c["audio"]
+
+    # Upgrade/Migration für Sprachmodus
+    voice = str(audio.get("voice", "") or "").strip()
+    if "tts_mode" not in audio or audio.get("tts_mode") not in ("external", "local"):
+        if "neural" in voice.lower():
+            audio["tts_mode"] = "external"
+        else:
+            audio["tts_mode"] = "local"
+        config_changed = True
+
+    if "tts_mode_selected" not in audio:
+        audio["tts_mode_selected"] = False
+        config_changed = True
+
+    if not audio.get("external_voice"):
+        audio["external_voice"] = voice if (audio["tts_mode"] == "external" and voice and not voice.startswith("de_DE-")) else DEFAULT_EXTERNAL_VOICE
+        config_changed = True
+    if not audio.get("external_rate"):
+        audio["external_rate"] = audio.get("rate", DEFAULT_EXTERNAL_RATE) if audio["tts_mode"] == "external" else DEFAULT_EXTERNAL_RATE
+        config_changed = True
+
+    if not audio.get("local_voice") or audio.get("local_voice") not in VALID_PIPER_VOICES:
+        audio["local_voice"] = voice if (voice in VALID_PIPER_VOICES) else DEFAULT_LOCAL_VOICE
+        config_changed = True
+    if not audio.get("local_rate"):
+        audio["local_rate"] = audio.get("rate", DEFAULT_LOCAL_RATE) if audio["tts_mode"] == "local" else DEFAULT_LOCAL_RATE
+        config_changed = True
+
+    if audio["tts_mode"] == "local":
+        if voice not in VALID_PIPER_VOICES:
+            audio["voice"] = audio["local_voice"] if audio["local_voice"] in VALID_PIPER_VOICES else DEFAULT_LOCAL_VOICE
+            config_changed = True
+    else:
+        if not voice or voice.startswith("de_DE-"):
+            audio["voice"] = audio["external_voice"] or DEFAULT_EXTERNAL_VOICE
+            config_changed = True
+
+    if "rate" not in audio:
+        audio["rate"] = audio["external_rate"] if audio["tts_mode"] == "external" else audio["local_rate"]
+        config_changed = True
+
     if "version" not in c:
         try:
             cwd = os.path.dirname(os.path.abspath(__file__))
@@ -110,11 +166,11 @@ def load_config():
         except Exception:
             c["version"] = "v1.0.0"
         config_changed = True
-            
+
     if config_changed:
         with open(CONFIG_FILE, "w", encoding="utf-8") as f:
             json.dump(c, f, indent=4, ensure_ascii=False)
-            
+
     return c
 
 def save_config(cfg_data):
@@ -233,14 +289,18 @@ async def global_fastapi_exception_handler(request: Request, exc: Exception):
 # Globale Objekte & Locks
 alarm_queue = queue.Queue()
 stop_event = threading.Event()
+reconnect_wakeup_event = threading.Event()
 http_session = requests.Session()
 sio = socketio.Client(logger=False, engineio_logger=False, reconnection=True)
-last_disconnect_time = time.time()
+last_disconnect_time = None
 connection_error_msg = None
 
 log_lock = threading.Lock()
 timers_lock = threading.Lock()
 auth_lock = threading.Lock()
+tts_pkg_lock = threading.Lock()
+edge_tts_upgrade_lock = threading.Lock()
+last_edge_tts_upgrade_ts = 0.0
 active_timers = []
 processed_alarm_ids = set()
 processed_alarm_ids_lock = threading.Lock()
@@ -280,7 +340,17 @@ ensure_mixer()
 # 3. HELPER: NETZWERK & API
 # =============================================================================
 
+def has_fwei_credentials(cfg_live=None) -> bool:
+    if cfg_live is None:
+        cfg_live = load_config()
+    creds = cfg_live.get("credentials", {})
+    username = str(creds.get("username", "") or "").strip()
+    password = str(creds.get("password", "") or "").strip()
+    return bool(username and password)
+
 def robust_api_get(url):
+    if not has_fwei_credentials():
+        return None
     try:
         resp = http_session.get(url, timeout=5)
         if resp.status_code == 401:
@@ -299,8 +369,10 @@ def robust_api_get(url):
         return None
 
 def get_department_status_data():
-    ts = int(time.time() * 1000)
     cfg_live = load_config()
+    if not has_fwei_credentials(cfg_live):
+        return None
+    ts = int(time.time() * 1000)
     base_url = cfg_live.get("credentials", {}).get("base_url", "https://feuerwehr.einsatz.or.at").rstrip("/")
     url = f"{base_url}/status/resources?_t={ts}"
     data = robust_api_get(url)
@@ -312,8 +384,10 @@ def get_department_status_data():
     return None
 
 def fetch_single_mission_details(mission_id):
-    ts = int(time.time() * 1000)
     cfg_live = load_config()
+    if not has_fwei_credentials(cfg_live):
+        return None
+    ts = int(time.time() * 1000)
     base_url = cfg_live.get("credentials", {}).get("base_url", "https://feuerwehr.einsatz.or.at").rstrip("/")
     url = f"{base_url}/alert?alertId={mission_id}&_={ts}"
     logger.info(f"Hole Update von LAWZ für Einsatz ID {mission_id}...")
@@ -442,12 +516,85 @@ def normalize_text(text: str) -> str:
     
     return " ".join(expand_units(text).split())
 
-# Globale Variable für das geladene Sprachmodell, um Ladezeiten zu minimieren
+# Globale Variablen für das geladene Piper-Sprachmodell & Bibliotheks-Management
 global_voice = None
 global_voice_name = None
 
+def ensure_tts_library(mode: str) -> bool:
+    """Stellt sicher, dass die benötigte TTS-Bibliothek (edge-tts oder piper-tts) installiert ist."""
+    with tts_pkg_lock:
+        if mode == "external":
+            try:
+                import edge_tts  # noqa: F401
+                return True
+            except ImportError:
+                logger.info("Paket 'edge-tts' fehlt. Installiere automatisch...")
+                try:
+                    subprocess.run(
+                        [sys.executable, "-m", "pip", "install", "--upgrade", "--no-cache-dir", "edge-tts"],
+                        check=True,
+                        timeout=120,
+                    )
+                    importlib.invalidate_caches()
+                    import edge_tts  # noqa: F401
+                    logger.info("Paket 'edge-tts' erfolgreich installiert.")
+                    return True
+                except Exception as e:
+                    logger.error(f"Fehler beim Installieren von 'edge-tts': {e}")
+                    return False
+        else:
+            try:
+                from piper.voice import PiperVoice  # noqa: F401
+                from piper.config import SynthesisConfig  # noqa: F401
+                return True
+            except ImportError:
+                logger.info("Paket 'piper-tts' fehlt. Installiere automatisch...")
+                try:
+                    subprocess.run(
+                        [sys.executable, "-m", "pip", "install", "--no-cache-dir", "piper-tts"],
+                        check=True,
+                        timeout=180,
+                    )
+                    importlib.invalidate_caches()
+                    from piper.voice import PiperVoice  # noqa: F401
+                    from piper.config import SynthesisConfig  # noqa: F401
+                    logger.info("Paket 'piper-tts' erfolgreich installiert.")
+                    return True
+                except Exception as e:
+                    logger.error(f"Fehler beim Installieren von 'piper-tts': {e}")
+                    return False
+
+def upgrade_edge_tts_and_reload(force: bool = False) -> bool:
+    """Aktualisiert edge-tts per pip und lädt das Modul live im laufenden Prozess neu."""
+    global last_edge_tts_upgrade_ts
+    with edge_tts_upgrade_lock:
+        now = time.time()
+        if not force and (now - last_edge_tts_upgrade_ts) < 600:
+            logger.info("edge-tts Update wurde erst vor Kurzem versucht (Rate-Limit aktiv). Überspringe erneutes Update.")
+            return False
+        last_edge_tts_upgrade_ts = now
+        logger.warning("edge-tts Fehler erkannt. Versuche automatisches Update von 'edge-tts'...")
+        try:
+            subprocess.run(
+                [sys.executable, "-m", "pip", "install", "--upgrade", "--no-cache-dir", "edge-tts"],
+                check=True,
+                timeout=120,
+            )
+            for mod_name in [m for m in list(sys.modules.keys()) if m == "edge_tts" or m.startswith("edge_tts.")]:
+                sys.modules.pop(mod_name, None)
+            importlib.invalidate_caches()
+            import edge_tts
+            logger.info(f"edge-tts erfolgreich aktualisiert und neu geladen (Version: {getattr(edge_tts, '__version__', 'unbekannt')}).")
+            return True
+        except Exception as e:
+            logger.error(f"Automatisches Update von 'edge-tts' fehlgeschlagen: {e}")
+            return False
+
 def get_piper_voice(model_name: str):
     global global_voice, global_voice_name
+    if not ensure_tts_library("local"):
+        raise RuntimeError("piper-tts ist nicht verfügbar.")
+    from piper.voice import PiperVoice
     if global_voice is None or global_voice_name != model_name:
         logger.info(f"Lade Sprachmodell {model_name} in den Arbeitsspeicher...")
         global_voice = PiperVoice.load(model_name)
@@ -578,84 +725,161 @@ def ensure_tts_model(voice_setting=None):
         if os.path.exists(json_name + ".tmp"): os.remove(json_name + ".tmp")
         return False
 
-async def generate_tts(text, filename):
-    if not text or not text.strip(): return None
-    
-    if os.path.exists(filename):
-        try: os.remove(filename)
-        except Exception as e:
-            logger.exception("Unhandled exception ignored:")
-    
-    cfg_live = load_config()
+async def _generate_piper_tts(text, filename, cfg_live, voice_override=None, rate_override=None):
+    if not ensure_tts_library("local"):
+        logger.error("piper-tts Bibliothek konnte nicht geladen/installiert werden.")
+        return None
+    from piper.config import SynthesisConfig
+
+    audio_cfg = cfg_live.get("audio", {})
+    voice_setting = voice_override or audio_cfg.get("local_voice") or audio_cfg.get("voice") or DEFAULT_LOCAL_VOICE
+    if voice_setting not in VALID_PIPER_VOICES:
+        voice_setting = DEFAULT_LOCAL_VOICE
+    if not ensure_tts_model(voice_setting):
+        return None
+
+    model_name = voice_setting + ".onnx" if not voice_setting.endswith(".onnx") else voice_setting
+
+    # Sprechgeschwindigkeit berechnen (-10% bedeutet 10% langsamer)
+    rate_str = rate_override or audio_cfg.get("rate") or audio_cfg.get("local_rate") or DEFAULT_LOCAL_RATE
+    rate_val = 0
+    if isinstance(rate_str, str) and "%" in rate_str:
+        try:
+            rate_val = int(rate_str.replace("%", "").replace("+", "").strip())
+        except ValueError:
+            pass
+
+    speed_factor = 1.0 + (rate_val / 100.0)
+    if speed_factor <= 0.1:
+        speed_factor = 0.1
+    length_scale = 1.0 / speed_factor
+    syn_config = SynthesisConfig(length_scale=length_scale)
+
+    fd, temp_wav = tempfile.mkstemp(suffix=".wav")
+    os.close(fd)
     try:
-        ensure_tts_model()
-        
-        voice_setting = cfg_live.get("audio", {}).get("voice", "de_DE-thorsten-medium")
-        model_name = voice_setting + ".onnx" if not voice_setting.endswith(".onnx") else voice_setting
-
-        # Sprechgeschwindigkeit berechnen (-10% bedeutet 10% langsamer)
-        rate_str = cfg_live.get("audio", {}).get("rate", "0%")
-        rate_val = 0
-        if isinstance(rate_str, str) and "%" in rate_str:
-            try:
-                rate_val = int(rate_str.replace("%", "").replace("+", "").strip())
-            except:
-                pass
-                
-        # speed_factor: 1.0 = normal, 0.9 = 10% langsamer, 1.1 = 10% schneller
-        # Piper verwendet length_scale: > 1.0 = langsamer
-        speed_factor = 1.0 + (rate_val / 100.0)
-        if speed_factor <= 0.1: speed_factor = 0.1
-        length_scale = 1.0 / speed_factor
-        syn_config = SynthesisConfig(length_scale=length_scale)
-
-        temp_wav = "tts_temp.wav"
-        
         try:
             voice = get_piper_voice(model_name)
         except Exception as e:
             logger.warning(f"Sprachmodell {model_name} ist defekt oder unvollständig. Erzwinge Neu-Download... ({e})")
-            if os.path.exists(model_name):
-                try: os.remove(model_name)
-                except: pass
-            
-            json_name = model_name + ".json"
-            if os.path.exists(json_name):
-                try: os.remove(json_name)
-                except: pass
-                
+            for p in (model_name, model_name + ".json"):
+                if os.path.exists(p):
+                    try:
+                        os.remove(p)
+                    except OSError:
+                        pass
             ensure_tts_model(voice_setting)
             global global_voice, global_voice_name
             global_voice = None
             global_voice_name = None
             voice = get_piper_voice(model_name)
-        
+
         with wave.open(temp_wav, "wb") as wav_file:
             voice.synthesize_wav(text, wav_file, syn_config=syn_config)
-            
+
+        if os.path.exists(temp_wav) and os.path.getsize(temp_wav) > 0:
+            sound = AudioSegment.from_file(temp_wav)
+            sound += audio_cfg.get("gain_db", 9)
+            sound.export(filename, format="wav")
+            return filename
+    except Exception:
+        logger.exception("FFmpeg fehlt oder Pydub/Piper Fehler! Verarbeitung abgebrochen.")
+    finally:
         if os.path.exists(temp_wav):
             try:
-                sound = AudioSegment.from_file(temp_wav)
-                sound += cfg_live["audio"]["gain_db"]
-                sound.export(filename, format="wav")
                 os.remove(temp_wav)
-                return filename
-            except Exception as e:
-                logger.exception(f"FFmpeg fehlt oder Pydub Fehler! Verarbeitung abgebrochen. ()")
-                return None
-    except Exception as e:
-        logger.exception(f"TTS Fehler: ")
-        return None
+            except OSError:
+                pass
     return None
+
+async def _generate_edge_tts(text, filename, cfg_live):
+    if not ensure_tts_library("external"):
+        return None
+
+    audio_cfg = cfg_live.get("audio", {})
+    voice = str(audio_cfg.get("voice") or audio_cfg.get("external_voice") or DEFAULT_EXTERNAL_VOICE).strip()
+    if not voice or voice.startswith("de_DE-"):
+        voice = str(audio_cfg.get("external_voice") or DEFAULT_EXTERNAL_VOICE).strip()
+    rate = str(audio_cfg.get("rate") or audio_cfg.get("external_rate") or DEFAULT_EXTERNAL_RATE).strip()
+
+    async def _attempt_save(target_mp3: str):
+        import edge_tts
+        communicate = edge_tts.Communicate(text=text, voice=voice, rate=rate)
+        await asyncio.wait_for(communicate.save(target_mp3), timeout=20.0)
+        if not os.path.exists(target_mp3) or os.path.getsize(target_mp3) == 0:
+            raise RuntimeError("Leere Audio-Datei von edge-tts erhalten.")
+
+    fd, temp_mp3 = tempfile.mkstemp(suffix=".mp3")
+    os.close(fd)
+    try:
+        try:
+            await _attempt_save(temp_mp3)
+        except Exception as first_err:
+            logger.warning(f"edge-tts Aufruf fehlgeschlagen ({type(first_err).__name__}: {first_err}). Prüfe Update...")
+            upgraded = await asyncio.to_thread(upgrade_edge_tts_and_reload)
+            if not upgraded:
+                logger.warning("Starte einmaligen Retry ohne Update...")
+            await _attempt_save(temp_mp3)
+
+        sound = AudioSegment.from_file(temp_mp3)
+        sound += audio_cfg.get("gain_db", 9)
+        sound.export(filename, format="wav")
+        return filename
+    except Exception:
+        logger.exception("edge-tts Generierung endgültig fehlgeschlagen:")
+        return None
+    finally:
+        if os.path.exists(temp_mp3):
+            try:
+                os.remove(temp_mp3)
+            except OSError:
+                pass
+
+async def generate_tts(text, filename):
+    if not text or not text.strip():
+        return None
+
+    if os.path.exists(filename):
+        try:
+            os.remove(filename)
+        except Exception:
+            logger.exception("Unhandled exception ignored:")
+
+    cfg_live = load_config()
+    tts_mode = cfg_live.get("audio", {}).get("tts_mode", "local")
+    try:
+        if tts_mode == "external":
+            res = await _generate_edge_tts(text, filename, cfg_live)
+            if res:
+                return res
+            # Sicherheits-Fallback: Falls extern fehlschlägt und lokal bereits ein Modell liegt
+            local_voice = cfg_live.get("audio", {}).get("local_voice", DEFAULT_LOCAL_VOICE)
+            local_model = local_voice + ".onnx" if not local_voice.endswith(".onnx") else local_voice
+            if os.path.exists(local_model) and os.path.exists(local_model + ".json"):
+                logger.warning(f"Externes TTS nicht erreichbar — nutze einmaligen Offline-Fallback mit lokalem Modell '{local_voice}'.")
+                return await _generate_piper_tts(
+                    text,
+                    filename,
+                    cfg_live,
+                    voice_override=local_voice,
+                    rate_override=cfg_live.get("audio", {}).get("local_rate", DEFAULT_LOCAL_RATE),
+                )
+            return None
+        return await _generate_piper_tts(text, filename, cfg_live)
+    except Exception:
+        logger.exception("TTS Fehler:")
+        return None
 
 # =============================================================================
 # 7. AUDIO WORKER
 # =============================================================================
 
 def play_file_blocking(filepath):
-    if not os.path.exists(filepath): return
+    if stop_event.is_set() or not os.path.exists(filepath):
+        return
     ensure_mixer()
-    if not pygame.mixer.get_init(): return
+    if not pygame.mixer.get_init():
+        return
     try:
         # Verwende Sound anstelle von music, um das Audio komplett in den RAM zu laden.
         # Dies verhindert abgehakte Wiedergabe (Stottern) auf schwachen Systemen (z.B. Raspberry Pi)
@@ -663,8 +887,11 @@ def play_file_blocking(filepath):
         sound = pygame.mixer.Sound(filepath)
         channel = sound.play()
         while channel.get_busy():
-            time.sleep(0.1)
-    except Exception as e:
+            if stop_event.is_set():
+                channel.stop()
+                break
+            time.sleep(0.05)
+    except Exception:
         logger.exception(f"Playback Fehler bei {filepath}: ")
 
 def worker_loop():
@@ -715,14 +942,17 @@ def worker_loop():
                     logger.info(f"Spiele Gong Datei: {gong_file}")
                     play_file_blocking(gong_file)
                 
-                if stop_event.is_set():
+                if stop_event.wait(pause_sec):
                     alarm_queue.task_done()
                     continue
-                time.sleep(pause_sec)
                 
             if tts_thread:
                 # Warten, bis TTS-Generierung abgeschlossen ist, bevor die Durchsage startet
                 tts_thread.join()
+
+            if stop_event.is_set():
+                alarm_queue.task_done()
+                continue
 
             # Durchsage abspielen
             if sound_mode in ["full", "speech_only"] and text and play_file:
@@ -955,6 +1185,8 @@ def scheduled_reconnect_loop():
 
 def login_external():
     cfg_live = load_config()
+    if not has_fwei_credentials(cfg_live):
+        return False
     try:
         resp = http_session.post(
             f"{cfg_live['credentials']['base_url']}/login",
@@ -991,17 +1223,30 @@ async def verify_admin_session(session_token: Optional[str] = Cookie(None)):
 def api_login(data: LoginData, response: Response):
     cfg_live = load_config()
     user_hash = cfg_live["ui"].get("user_hash", "")
+    audio_cfg = cfg_live.get("audio", {})
     
     if data.password == cfg_live["ui"]["password"]:
         token = secrets.token_hex(32)
         active_sessions[token] = "admin"
         response.set_cookie(key="session_token", value=token, httponly=True, samesite='lax')
-        return {"status": "ok", "password_changed": cfg_live["ui"]["password_changed"], "role": "admin"}
+        return {
+            "status": "ok",
+            "password_changed": cfg_live["ui"]["password_changed"],
+            "role": "admin",
+            "tts_mode_selected": bool(audio_cfg.get("tts_mode_selected", False)),
+            "tts_mode": audio_cfg.get("tts_mode", "local"),
+        }
     elif user_hash and data.password == user_hash:
         token = secrets.token_hex(32)
         active_sessions[token] = "user"
         response.set_cookie(key="session_token", value=token, httponly=True, samesite='lax')
-        return {"status": "ok", "password_changed": True, "role": "user"}
+        return {
+            "status": "ok",
+            "password_changed": True,
+            "role": "user",
+            "tts_mode_selected": True,
+            "tts_mode": audio_cfg.get("tts_mode", "local"),
+        }
         
     raise HTTPException(status_code=401, detail="Falsches Passwort")
 
@@ -1015,9 +1260,16 @@ def api_logout(response: Response, session_token: Optional[str] = Cookie(None)):
 @app.get("/api/auth_status")
 def api_auth_status(session_token: Optional[str] = Cookie(None)):
     cfg_live = load_config()
+    audio_cfg = cfg_live.get("audio", {})
     if session_token in active_sessions:
         role = active_sessions[session_token]
-        return {"authenticated": True, "password_changed": cfg_live["ui"]["password_changed"], "role": role}
+        return {
+            "authenticated": True,
+            "password_changed": cfg_live["ui"]["password_changed"],
+            "role": role,
+            "tts_mode_selected": bool(audio_cfg.get("tts_mode_selected", False)) if role == "admin" else True,
+            "tts_mode": audio_cfg.get("tts_mode", "local"),
+        }
     return {"authenticated": False}
 
 @app.get("/api/update_check")
@@ -1123,19 +1375,14 @@ def api_update_run(session_token: Optional[str] = Cookie(None)):
                 with open(gitignore_path, "a") as f:
                     f.write("\nlog.json\nsystem.log\n")
             
-            # Neue Abhängigkeiten installieren
-            logger.info("Installiere ggf. neue Abhängigkeiten...")
-            try:
-                subprocess.run([sys.executable, "-m", "pip", "install", "-r", "requirements.txt"], cwd=cwd, check=True)
-            except Exception as e:
-                logger.error(f"Fehler beim Installieren der Abhängigkeiten: {e}")
-            
-            logger.info("Update erfolgreich, starte neu...")
-            time.sleep(2)
-            
             is_docker = os.path.exists("/.dockerenv")
             if is_docker:
-                logger.info("Docker Installation erkannt. Baue und starte Container neu...")
+                logger.info("Docker Installation erkannt. Installiere Abhängigkeiten und baue Container neu...")
+                try:
+                    subprocess.run([sys.executable, "-m", "pip", "install", "--no-cache-dir", "-r", "requirements.txt"], cwd=cwd, check=True)
+                except Exception as e:
+                    logger.error(f"Fehler beim Installieren der Abhängigkeiten im Container: {e}")
+                time.sleep(1)
                 try:
                     services = subprocess.check_output(["docker", "compose", "ps", "--services"], text=True, cwd=cwd).strip().split('\n')
                     services = [s for s in services if s]
@@ -1146,23 +1393,39 @@ def api_update_run(session_token: Optional[str] = Cookie(None)):
                 except Exception as ex:
                     logger.error(f"Fehler beim Docker Compose Build/Restart: {ex}")
                 os._exit(0)
+            elif platform.system() == "Windows":
+                logger.info("Windows Installation erkannt. Starte externes Update-Skript (vermeidet DLL-Sperren)...")
+                bat_start = os.path.join(cwd, "start_alarm_durchsage.bat")
+                vbs_start = os.path.join(cwd, "start_alarm_durchsage.vbs")
+                script_path = os.path.abspath(__file__)
+                if os.path.exists(bat_start):
+                    restart_cmd = f'start "" /min cmd /c "{bat_start}"'
+                elif os.path.exists(vbs_start):
+                    restart_cmd = f'wscript "{vbs_start}"'
+                else:
+                    restart_cmd = f'start "" /min "{sys.executable}" "{script_path}"'
+
+                update_bat = os.path.join(cwd, "update_restart.bat")
+                with open(update_bat, "w", encoding="utf-8") as bf:
+                    bf.write("@echo off\r\n")
+                    bf.write(f'cd /d "{cwd}"\r\n')
+                    bf.write("ping 127.0.0.1 -n 3 >nul\r\n")
+                    bf.write(f'"{sys.executable}" -m pip install -r requirements.txt\r\n')
+                    bf.write(f"{restart_cmd}\r\n")
+                    bf.write('del "%~f0"\r\n')
+
+                creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+                subprocess.Popen(["cmd", "/c", update_bat], cwd=cwd, creationflags=creation_flags, close_fds=True)
+                time.sleep(1)
+                os._exit(0)
             else:
-                logger.info("Native Installation erkannt. Installiere mögliche neue Abhängigkeiten...")
+                logger.info("Native Linux Installation erkannt. Installiere Abhängigkeiten und starte neu...")
                 try:
                     subprocess.run([sys.executable, "-m", "pip", "install", "-r", "requirements.txt"], check=True, cwd=cwd)
                 except Exception as ex:
                     logger.error(f"Fehler bei pip install: {ex}")
-                
-                if platform.system() == "Windows":
-                    vbs_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "start_alarm_durchsage.vbs")
-                    if os.path.exists(vbs_path):
-                        os.startfile(vbs_path)
-                        os._exit(0)
-                    else:
-                        subprocess.Popen([sys.executable, os.path.abspath(__file__)])
-                        os._exit(0)
-                else:
-                    os.execv(sys.executable, [sys.executable, os.path.abspath(__file__)])
+                time.sleep(2)
+                os.execv(sys.executable, [sys.executable, os.path.abspath(__file__)])
         except Exception as e:
             logger.exception(f"Fehler beim Update: ")
             # Auch bei Fehler Config zurückspielen
@@ -1199,21 +1462,102 @@ def api_get_config():
     cfg_live["ui"]["password"] = "***"
     return cfg_live
 
+class TtsModeRequest(BaseModel):
+    mode: str
+
+@app.post("/api/tts_mode", dependencies=[Depends(verify_admin_session)])
+def api_set_tts_mode(req: TtsModeRequest):
+    mode = (req.mode or "").strip().lower()
+    if mode not in ("external", "local"):
+        raise HTTPException(status_code=400, detail="Ungültiger Sprachmodus (erlaubt: external, local)")
+
+    cfg_live = load_config()
+    if "audio" not in cfg_live or not isinstance(cfg_live["audio"], dict):
+        cfg_live["audio"] = {}
+    audio = cfg_live["audio"]
+
+    old_mode = audio.get("tts_mode", "local")
+    # Aktuelle Stimme/Rate für alten Modus merken
+    if old_mode == "external":
+        if audio.get("voice") and not str(audio["voice"]).startswith("de_DE-"):
+            audio["external_voice"] = audio["voice"]
+        if audio.get("rate"):
+            audio["external_rate"] = audio["rate"]
+    else:
+        if audio.get("voice") in VALID_PIPER_VOICES:
+            audio["local_voice"] = audio["voice"]
+        if audio.get("rate"):
+            audio["local_rate"] = audio["rate"]
+
+    audio["tts_mode"] = mode
+    audio["tts_mode_selected"] = True
+
+    if mode == "external":
+        audio["voice"] = audio.get("external_voice") or DEFAULT_EXTERNAL_VOICE
+        audio["rate"] = audio.get("external_rate") or DEFAULT_EXTERNAL_RATE
+    else:
+        lv = audio.get("local_voice")
+        audio["voice"] = lv if lv in VALID_PIPER_VOICES else DEFAULT_LOCAL_VOICE
+        audio["rate"] = audio.get("local_rate") or DEFAULT_LOCAL_RATE
+
+    save_config(cfg_live)
+
+    if not ensure_tts_library(mode):
+        raise HTTPException(status_code=500, detail=f"TTS-Bibliothek für Modus '{mode}' konnte nicht installiert werden.")
+    if mode == "local":
+        if not ensure_tts_model(voice_setting=audio["voice"]):
+            raise HTTPException(status_code=500, detail=f"Sprachmodell '{audio['voice']}' konnte nicht heruntergeladen werden.")
+
+    return {"status": "ok", "mode": mode, "voice": audio["voice"], "rate": audio["rate"]}
+
 @app.post("/api/config", dependencies=[Depends(verify_admin_session)])
 def api_save_config(new_config: dict = Body(...)):
     cfg_live = load_config()
     # Neues Passwort wird nicht via config update gespeichert, sondern nur über change_password
     if "password" in new_config.get("ui", {}):
         new_config["ui"]["password"] = cfg_live["ui"]["password"]
-        
-    old_voice = cfg_live.get("audio", {}).get("voice", "")
-    new_voice = new_config.get("audio", {}).get("voice", "")
-    
-    if old_voice != new_voice:
-        logger.info(f"Stimme wurde von '{old_voice}' auf '{new_voice}' geändert. Starte Download falls nötig...")
-        ensure_tts_model(voice_setting=new_voice)
-            
+
+    old_audio = cfg_live.get("audio", {})
+    new_audio = new_config.setdefault("audio", {})
+    old_mode = old_audio.get("tts_mode", "local")
+    new_mode = new_audio.get("tts_mode", old_mode)
+    if new_mode not in ("external", "local"):
+        new_mode = "local"
+    new_audio["tts_mode"] = new_mode
+    new_audio["tts_mode_selected"] = True
+
+    if new_mode == "external":
+        new_audio["external_voice"] = new_audio.get("voice") or new_audio.get("external_voice") or DEFAULT_EXTERNAL_VOICE
+        new_audio["external_rate"] = new_audio.get("rate") or new_audio.get("external_rate") or DEFAULT_EXTERNAL_RATE
+        new_audio.setdefault("local_voice", old_audio.get("local_voice", DEFAULT_LOCAL_VOICE))
+        new_audio.setdefault("local_rate", old_audio.get("local_rate", DEFAULT_LOCAL_RATE))
+    else:
+        lv = new_audio.get("voice") or new_audio.get("local_voice") or DEFAULT_LOCAL_VOICE
+        if lv not in VALID_PIPER_VOICES:
+            lv = DEFAULT_LOCAL_VOICE
+        new_audio["voice"] = lv
+        new_audio["local_voice"] = lv
+        new_audio["local_rate"] = new_audio.get("rate") or new_audio.get("local_rate") or DEFAULT_LOCAL_RATE
+        new_audio.setdefault("external_voice", old_audio.get("external_voice", DEFAULT_EXTERNAL_VOICE))
+        new_audio.setdefault("external_rate", old_audio.get("external_rate", DEFAULT_EXTERNAL_RATE))
+
+    old_voice = old_audio.get("voice", "")
+    new_voice = new_audio.get("voice", "")
+
+    if old_mode != new_mode or old_voice != new_voice:
+        logger.info(f"TTS gewechselt: {old_mode}/{old_voice} -> {new_mode}/{new_voice}. Prüfe Bibliothek & Modell...")
+        ensure_tts_library(new_mode)
+        if new_mode == "local":
+            ensure_tts_model(voice_setting=new_voice)
+
     save_config(new_config)
+
+    if not has_fwei_credentials(new_config) and sio.connected:
+        try:
+            sio.disconnect()
+        except Exception:
+            pass
+    reconnect_wakeup_event.set()
     return {"status": "ok"}
 
 @app.get("/api/history", dependencies=[Depends(verify_session)])
@@ -1282,7 +1626,7 @@ def api_settings_alarm_mode(req: AlarmModeRequest):
 
 @app.post("/api/test_alarm", dependencies=[Depends(verify_session)])
 def api_test_alarm():
-    global test_alarm_active_until
+    global test_alarm_active_until, active_timers
     with last_alarm_lock:
         test_alarm_active_until = time.time() + 300
 
@@ -1292,16 +1636,17 @@ def api_test_alarm():
     import random
     delay = random.randint(15, 30)
     
-    def delayed_trigger():
-        time.sleep(delay)
-        process_alarm_logic(data_dict)
-        
-    threading.Thread(target=delayed_trigger, daemon=True).start()
+    t = threading.Timer(delay, process_alarm_logic, args=(data_dict,))
+    t.daemon = True
+    with timers_lock:
+        active_timers = [timer for timer in active_timers if timer.is_alive()]
+        active_timers.append(t)
+    t.start()
     return {"status": "ok"}
 
 @app.delete("/api/queue", dependencies=[Depends(verify_session)])
 def api_clear_queue():
-    stop_event.set() 
+    stop_event.set()
     with alarm_queue.mutex:
         alarm_queue.queue.clear()
         
@@ -1314,12 +1659,14 @@ def api_clear_queue():
         active_timers.clear()
 
     if pygame.mixer.get_init():
-        pygame.mixer.music.stop()
-        try: pygame.mixer.music.unload()
-        except Exception as e:
+        try:
+            pygame.mixer.stop()
+            pygame.mixer.music.stop()
+            pygame.mixer.music.unload()
+        except Exception:
             logger.exception("Unhandled exception ignored:")
     
-    logger.info(f"Warteschlange gelöscht! {count} aktive Timer beendet.")
+    logger.info(f"Warteschlange gelöscht! Alle laufenden Sounds gestoppt und {count} aktive Timer beendet.")
     return {"status": "Stopped", "cancelled_timers": count}
 
 @app.get("/api/audio_devices", dependencies=[Depends(verify_admin_session)])
@@ -1364,11 +1711,21 @@ def api_get_syslog():
 @app.post("/api/reconnect", dependencies=[Depends(verify_admin_session)])
 def api_reconnect():
     global connection_error_msg, last_disconnect_time
+    if not has_fwei_credentials():
+        connection_error_msg = "Keine Zugangsdaten für feuerwehreinsatz.info hinterlegt. Bitte in der Konfiguration eintragen."
+        if sio.connected:
+            try:
+                sio.disconnect()
+            except Exception:
+                pass
+        reconnect_wakeup_event.set()
+        return {"success": False, "error": connection_error_msg}
     success = login_external()
     if success:
         connection_error_msg = None
         if sio.connected:
             sio.disconnect()
+        reconnect_wakeup_event.set()
         return {"success": True}
     else:
         connection_error_msg = "Login fehlgeschlagen. Bitte Zugangsdaten für feuerwehreinsatz.info in den Einstellungen prüfen!"
@@ -1737,7 +2094,26 @@ def start_socket_service():
     global connection_error_msg, last_disconnect_time
     retry_delay = 5
     max_delay = 300  # Maximal 5 Minuten warten
+    logged_missing_creds = False
     while True:
+        reconnect_wakeup_event.clear()
+        cfg_live = load_config()
+        if not has_fwei_credentials(cfg_live):
+            if sio.connected:
+                try:
+                    sio.disconnect()
+                except Exception:
+                    pass
+            connection_error_msg = "Keine Zugangsdaten für feuerwehreinsatz.info hinterlegt. Bitte in der Konfiguration eintragen."
+            if not logged_missing_creds:
+                logger.info("Keine FWEI-Zugangsdaten hinterlegt. Pausiere Verbindungsversuche bis Zugangsdaten gespeichert werden.")
+                logged_missing_creds = True
+            update_tray_status("orange", "Keine Zugangsdaten")
+            retry_delay = 5
+            reconnect_wakeup_event.wait(timeout=30)
+            continue
+
+        logged_missing_creds = False
         if login_external():
             connection_error_msg = None
             cookies = http_session.cookies.get_dict()
@@ -1765,23 +2141,28 @@ def start_socket_service():
                 last_disconnect_time = time.time()
             retry_delay = min(retry_delay * 2, max_delay)
             logger.warning(f"Login fehlgeschlagen. Warte {retry_delay} Sekunden vor dem nächsten Versuch...")
-        time.sleep(retry_delay)
+        reconnect_wakeup_event.wait(timeout=retry_delay)
 
 
 if __name__ == "__main__":
     logger.info("--- ALARM SERVER GESTARTET ---")
     
     def init_background():
-        ensure_tts_model()
-        # Preload ins RAM, wenn es existiert
         cfg = load_config()
-        voice_setting = cfg.get("audio", {}).get("voice", "de_DE-thorsten-medium")
-        model_name = voice_setting + ".onnx" if not voice_setting.endswith(".onnx") else voice_setting
-        if os.path.exists(model_name):
-            try: get_piper_voice(model_name)
-            except: pass
+        audio_cfg = cfg.get("audio", {})
+        mode = audio_cfg.get("tts_mode", "local")
+        ensure_tts_library(mode)
+        if mode == "local":
+            ensure_tts_model()
+            voice_setting = audio_cfg.get("voice", DEFAULT_LOCAL_VOICE)
+            model_name = voice_setting + ".onnx" if not voice_setting.endswith(".onnx") else voice_setting
+            if os.path.exists(model_name):
+                try:
+                    get_piper_voice(model_name)
+                except Exception:
+                    pass
             
-    # Sprachmodell beim Start sicherstellen, damit es offline verfügbar ist
+    # Sprachmodell/Bibliothek beim Start sicherstellen
     threading.Thread(target=init_background, daemon=True).start()
     
     t_socket = threading.Thread(target=start_socket_service, daemon=True)

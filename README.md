@@ -19,8 +19,9 @@ Der Gebrauch dieser Anwendung erfolgt auf eigene Gefahr und es wird keine Haftun
 ## 🔒 Datenschutz & Sicherheit
 
 Für dieses System bestehen **keinerlei Bedenken bezüglich des Datenschutzes**. 
-Die Einsatzdaten werden verschlüsselt von der FeuerwehrEinsatzInfo (FWEI) bezogen; die Umwandlung von Text zu Sprache (TTS) passiert **ausschließlich lokal und offline** auf dem lokalen Gerät (mittels `piper-tts`). 
-Es werden **keine Audiodaten, Einsatztexte oder Adressen** in die Cloud oder an Drittanbieter gesendet. Alles bleibt im eigenen Feuerwehrhaus!
+Die Einsatzdaten werden verschlüsselt von der FeuerwehrEinsatzInfo (FWEI) bezogen. Für die Umwandlung von Text zu Sprache (TTS) kann bei der Ersteinrichtung (sowie jederzeit in den Einstellungen) zwischen zwei Modi gewählt werden:
+- **Lokal (`piper-tts`):** Läuft **ausschließlich lokal und offline** auf dem eigenen Gerät. Es werden keine Audiodaten oder Texte in die Cloud gesendet. Die Aussprache ist allerdings bei vielen Wörtern nicht gut und teils schwer verständlich.
+- **Extern (`edge-tts` / Microsoft Bing TTS API):** Sehr schnelle Generierung und sehr gute, natürliche Aussprache. Hierbei werden die Durchsagetexte zur Echtzeit-Synthese an Microsoft-Server übertragen – die Nutzung erfolgt **auf eigene Verantwortung** (siehe Datenschutz- & Haftungshinweis im Web-Interface).
 
 ---
 
