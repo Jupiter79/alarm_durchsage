@@ -8,3 +8,5 @@ install.log
 *.onnx.json
 install_windows_dev.bat
 system.log
+tts_models/
+.venv/

@@ -545,7 +545,7 @@ function renderConfigEditor() {
         return `
             <div class="mb-3">
                 <label class="form-label ${advanced ? 'text-muted' : ''}">${label}</label>
-                <input type="${type}" class="form-control ${advancedClass}" data-path="${path}" value="${value}" ${placeholder ? `placeholder="${placeholder}"` : ''}>
+                <input type="${type}" ${type === 'number' ? 'step="any"' : ''} class="form-control ${advancedClass}" data-path="${path}" value="${value}" ${placeholder ? `placeholder="${placeholder}"` : ''}>
                 ${helpText ? `<div class="form-text">${helpText}</div>` : ''}
             </div>
         `;
@@ -647,18 +647,13 @@ function renderConfigEditor() {
     html += '<div class="config-group"><h5 class="text-primary mb-3">🔊 Audio & Sprachausgabe</h5>';
 
     const voices = [
-        { val: "de_DE-thorsten-medium", label: "Thorsten (Männlich, Standard, Empfohlen)" },
-        { val: "de_DE-thorsten-high", label: "Thorsten (Männlich, Höchste Qualität, langsamer)" },
-        { val: "de_DE-thorsten-low", label: "Thorsten (Männlich, Schnell)" },
-        { val: "de_DE-kerstin-low", label: "Kerstin (Weiblich, Schnell)" },
-        { val: "de_DE-pavoque-low", label: "Pavoque (Männlich, Schnell)" },
-        { val: "de_DE-ramona-low", label: "Ramona (Weiblich, Schnell)" },
-        { val: "de_DE-karlsson-low", label: "Karlsson (Männlich, Schnell)" },
-        { val: "de_DE-eva_k-x_low", label: "Eva K (Weiblich, Sehr Schnell)" }
+        { val: "kokoro-de-killian", label: "Killian-Stil (Männlich, Tief & Klar wie KillianNeural, Empfohlen)" },
+        { val: "kokoro-de-martin", label: "Martin (Männlich, Neutral & Natürlich)" },
+        { val: "kokoro-de-victoria", label: "Victoria (Weiblich, Kompakt/INT8, Schnell)" }
     ];
     let voiceFound = voices.some(v => v.val === currentConfig.audio.voice);
     if (!voiceFound) {
-        currentConfig.audio.voice = "de_DE-thorsten-medium";
+        currentConfig.audio.voice = "kokoro-de-killian";
     }
     
     let voiceOptionsHtml = '';
@@ -668,28 +663,29 @@ function renderConfigEditor() {
 
     html += `
         <div class="mb-3">
-            <label class="form-label fw-bold">Offline TTS Stimme (Piper)</label>
+            <label class="form-label fw-bold">Offline TTS Stimme (Kokoro-82M German)</label>
             <select class="form-select" data-path="audio.voice">
                 ${voiceOptionsHtml}
             </select>
-            <div class="form-text">Wähle die Stimme für die Offline-Sprachausgabe aus. Beim Speichern wird das ca. 60MB große Sprachmodell automatisch im Hintergrund heruntergeladen!</div>
+            <div class="form-text">Wähle die Stimme für die lokale Offline-Sprachausgabe aus. Beim Speichern wird das Sprachmodell automatisch in <code>tts_models/</code> heruntergeladen (Killian-Stil / Martin teilen sich das Modell, ca. 310 MB; Victoria INT8: ca. 110 MB).</div>
             <div class="form-text mt-2">
-                <i class="fa-solid fa-circle-info text-primary"></i> <b>Hinweis zur Qualität:</b> 
-                "Schnell" (Low) bzw. "Langsam" (High) im Namen der Stimme bezieht sich <b>nicht</b> auf die Sprechgeschwindigkeit, sondern auf die Audio-Qualität und Rechenzeit. 
-                "High"-Modelle klingen am natürlichsten, brauchen aber länger zum Generieren der Audiodatei. Für schwache Hardware (z.B. Raspberry Pi) werden "Low"-Modelle empfohlen.
+                <i class="fa-solid fa-circle-info text-primary"></i> <b>Hinweis zur Qualität:</b>
+                Beide Stimmen basieren auf <b>Kokoro-82M (StyleTTS2 ONNX)</b> und klingen deutlich natürlicher und sauberer als die bisherigen Piper-Stimmen.
+                Für schwächere Hardware (z.B. Raspberry Pi) bietet sich die kompakte INT8-Stimme <b>Victoria</b> an.
             </div>
         </div>
     `;
-    html += createInput('Sprech-Geschwindigkeit', 'audio.rate', currentConfig.audio.rate, 'text', 'Wie schnell soll gesprochen werden? Verwende Prozentwerte mit Plus/Minus. Z.B. "-10%" bedeutet 10% langsamer als normal (besser verständlich). "+10%" wäre schneller.');
-    html += createInput('Lautstärkeanhebung (dB)', 'audio.gain_db', currentConfig.audio.gain_db, 'number', 'Um wie viel Dezibel (dB) soll die berechnete Sprachausgabe lauter gemacht werden? "9" bedeutet deutlich lauter. Wenn es übersteuert (krächzt), setze den Wert tiefer (z.B. 4).');
+    html += createInput('Sprech-Geschwindigkeit', 'audio.rate', currentConfig.audio.rate, 'text', 'Prozentwert mit Plus/Minus. Z.B. "-2%" (Empfohlen für Killian-Stil) oder "-8%" (für Martin), "0%" ist normales Tempo, "+10%" ist schneller.');
+    html += createInput('Lautstärkeanhebung (dB)', 'audio.gain_db', currentConfig.audio.gain_db, 'number', 'Anhebung vor dem integrierten Limiter (verhindert Übersteuern/Krächzen). Empfohlen: "3" (0 bis 6 dB).');
     html += createInput('Pause nach Gong (Sekunden)', 'audio.gong_pause_sec', currentConfig.audio.gong_pause_sec, 'number', 'Wie viele Sekunden Stille sollen zwischen dem Ende des Gongs und dem Start der Sprachansage vergehen? (Empfohlen: 1 oder 1.5)');
+    html += createInput('Pause zwischen Sätzen (Sekunden)', 'audio.sentence_silence_sec', currentConfig.audio.sentence_silence_sec ?? 0.55, 'number', 'Wie viele Sekunden Pause soll die Stimme zwischen Stichwort, Adresse, Gemeinde und Information einlegen? (Empfohlen: 0.5 bis 0.75)');
     html += createSelect('Audio Ausgabe-Gerät', 'audio.output_device', currentConfig.audio.output_device || '', availableAudioDevices, 'Wähle den System-Lautsprecherausgang. Empfehlung: Am Raspberry Pi den nativen Aux-Ausgang (oft "bcm2835 ALSA" oder "Headphones") verwenden. Je nach Anlage wird hierfür oft ein "AUX auf Cinch" Kabeladapter benötigt. ACHTUNG: Bei Änderung muss das Programm neu gestartet werden!');
     html += '<button type="button" class="btn btn-outline-danger px-4" onclick="triggerTestAlarm()" title="Löst einen Einsatz inklusive geplanten Wiederholungen aus"><i class="fa-solid fa-bell me-2"></i>Test-Einsatz simulieren</button>';
     html += '<div class="text-muted small mt-2">Hinweis: Der Alarm startet nach dem Klick zufällig innerhalb der nächsten 15 bis 30 Sekunden, um einen echten Einsatzaufbau zu simulieren.</div>';
     html += '<div class="alert alert-secondary mt-3 mb-0 border-0" style="font-size: 0.85rem;">' +
         '<i class="fa-solid fa-shield-halved me-2"></i>' +
         '<strong>Hinweis zum Datenschutz (TTS):</strong> ' +
-        'Zur Generierung der gesprochenen Texte (TTS) wird das Paket <code>piper-tts</code> verwendet. ' +
+        'Zur Generierung der gesprochenen Texte (TTS) wird das lokale Modell <code>Kokoro-82M German (ONNX)</code> über <code>kokoro-onnx</code> verwendet. ' +
         'Die Audio-Generierung erfolgt vollständig <strong>lokal und offline</strong>. Es werden keine Audiodaten oder Texte in die Cloud gesendet.' +
         '</div>';
     html += '</div>';

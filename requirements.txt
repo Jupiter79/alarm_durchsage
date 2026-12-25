@@ -3,7 +3,8 @@ uvicorn
 pydantic
 requests
 python-socketio[client]
-piper-tts
+kokoro-onnx
+numpy
 pydub
 pygame
 python-multipart
