@@ -23,6 +23,7 @@ import socketio
 import urllib.request
 import wave
 import importlib
+import inspect
 import tempfile
 import uvicorn
 from pydub import AudioSegment
@@ -44,6 +45,10 @@ DEFAULT_EXTERNAL_VOICE = "de-DE-KillianNeural"
 DEFAULT_EXTERNAL_RATE = "-10%"
 DEFAULT_LOCAL_VOICE = "de_DE-thorsten-medium"
 DEFAULT_LOCAL_RATE = "-30%"
+DEFAULT_LOCAL_SENTENCE_SILENCE = 0.4
+DEFAULT_LOCAL_NOISE_SCALE = 0.667
+DEFAULT_LOCAL_NOISE_W_SCALE = 0.8
+DEFAULT_LOCAL_NORMALIZE_AUDIO = True
 VALID_PIPER_VOICES = [
     "de_DE-thorsten-medium",
     "de_DE-thorsten-high",
@@ -54,6 +59,13 @@ VALID_PIPER_VOICES = [
     "de_DE-karlsson-low",
     "de_DE-eva_k-x_low"
 ]
+
+def _clamp_float(val, default: float, min_val: float, max_val: float) -> float:
+    try:
+        parsed = float(val)
+    except (TypeError, ValueError):
+        return default
+    return max(min_val, min(max_val, parsed))
 
 def load_config():
     if not os.path.exists(CONFIG_FILE):
@@ -72,6 +84,10 @@ def load_config():
                 "external_rate": DEFAULT_EXTERNAL_RATE,
                 "local_voice": DEFAULT_LOCAL_VOICE,
                 "local_rate": DEFAULT_LOCAL_RATE,
+                "local_sentence_silence": DEFAULT_LOCAL_SENTENCE_SILENCE,
+                "local_noise_scale": DEFAULT_LOCAL_NOISE_SCALE,
+                "local_noise_w_scale": DEFAULT_LOCAL_NOISE_W_SCALE,
+                "local_normalize_audio": DEFAULT_LOCAL_NORMALIZE_AUDIO,
                 "gain_db": 9,
                 "gong_pause_sec": 1,
                 "output_device": ""
@@ -118,13 +134,13 @@ def load_config():
         config_changed = True
     audio = c["audio"]
 
-    # Upgrade/Migration für Sprachmodus
+    # Upgrade/Migration für Sprachmodus: bisher laufende Konfiguration beibehalten
     voice = str(audio.get("voice", "") or "").strip()
     if "tts_mode" not in audio or audio.get("tts_mode") not in ("external", "local"):
-        if "neural" in voice.lower():
-            audio["tts_mode"] = "external"
-        else:
+        if not voice or voice in VALID_PIPER_VOICES or voice.startswith("de_DE-") or voice.endswith(".onnx"):
             audio["tts_mode"] = "local"
+        else:
+            audio["tts_mode"] = "external"
         config_changed = True
 
     if "tts_mode_selected" not in audio:
@@ -139,14 +155,29 @@ def load_config():
         config_changed = True
 
     if not audio.get("local_voice") or audio.get("local_voice") not in VALID_PIPER_VOICES:
-        audio["local_voice"] = voice if (voice in VALID_PIPER_VOICES) else DEFAULT_LOCAL_VOICE
+        base_voice = voice[:-5] if voice.endswith(".onnx") else voice
+        audio["local_voice"] = base_voice if (base_voice in VALID_PIPER_VOICES) else DEFAULT_LOCAL_VOICE
         config_changed = True
     if not audio.get("local_rate"):
         audio["local_rate"] = audio.get("rate", DEFAULT_LOCAL_RATE) if audio["tts_mode"] == "local" else DEFAULT_LOCAL_RATE
         config_changed = True
 
+    if "local_sentence_silence" not in audio:
+        audio["local_sentence_silence"] = DEFAULT_LOCAL_SENTENCE_SILENCE
+        config_changed = True
+    if "local_noise_scale" not in audio:
+        audio["local_noise_scale"] = DEFAULT_LOCAL_NOISE_SCALE
+        config_changed = True
+    if "local_noise_w_scale" not in audio:
+        audio["local_noise_w_scale"] = DEFAULT_LOCAL_NOISE_W_SCALE
+        config_changed = True
+    if "local_normalize_audio" not in audio:
+        audio["local_normalize_audio"] = DEFAULT_LOCAL_NORMALIZE_AUDIO
+        config_changed = True
+
     if audio["tts_mode"] == "local":
-        if voice not in VALID_PIPER_VOICES:
+        base_voice = voice[:-5] if voice.endswith(".onnx") else voice
+        if base_voice not in VALID_PIPER_VOICES:
             audio["voice"] = audio["local_voice"] if audio["local_voice"] in VALID_PIPER_VOICES else DEFAULT_LOCAL_VOICE
             config_changed = True
     else:
@@ -753,7 +784,24 @@ async def _generate_piper_tts(text, filename, cfg_live, voice_override=None, rat
     if speed_factor <= 0.1:
         speed_factor = 0.1
     length_scale = 1.0 / speed_factor
-    syn_config = SynthesisConfig(length_scale=length_scale)
+
+    sentence_silence = _clamp_float(audio_cfg.get("local_sentence_silence", DEFAULT_LOCAL_SENTENCE_SILENCE), DEFAULT_LOCAL_SENTENCE_SILENCE, 0.0, 5.0)
+    noise_scale = _clamp_float(audio_cfg.get("local_noise_scale", DEFAULT_LOCAL_NOISE_SCALE), DEFAULT_LOCAL_NOISE_SCALE, 0.0, 1.0)
+    noise_w_scale = _clamp_float(audio_cfg.get("local_noise_w_scale", DEFAULT_LOCAL_NOISE_W_SCALE), DEFAULT_LOCAL_NOISE_W_SCALE, 0.0, 1.0)
+    normalize_audio = bool(audio_cfg.get("local_normalize_audio", DEFAULT_LOCAL_NORMALIZE_AUDIO))
+
+    syn_params = inspect.signature(SynthesisConfig).parameters
+    syn_kwargs = {"length_scale": length_scale}
+    if "noise_scale" in syn_params:
+        syn_kwargs["noise_scale"] = noise_scale
+    if "noise_w_scale" in syn_params:
+        syn_kwargs["noise_w_scale"] = noise_w_scale
+    if "normalize_audio" in syn_params:
+        syn_kwargs["normalize_audio"] = normalize_audio
+    has_sentence_silence_param = "sentence_silence" in syn_params
+    if has_sentence_silence_param:
+        syn_kwargs["sentence_silence"] = sentence_silence
+    syn_config = SynthesisConfig(**syn_kwargs)
 
     fd, temp_wav = tempfile.mkstemp(suffix=".wav")
     os.close(fd)
@@ -775,7 +823,17 @@ async def _generate_piper_tts(text, filename, cfg_live, voice_override=None, rat
             voice = get_piper_voice(model_name)
 
         with wave.open(temp_wav, "wb") as wav_file:
-            voice.synthesize_wav(text, wav_file, syn_config=syn_config)
+            if has_sentence_silence_param or sentence_silence <= 0.0:
+                voice.synthesize_wav(text, wav_file, syn_config=syn_config)
+            else:
+                wav_file.setframerate(voice.config.sample_rate)
+                wav_file.setsampwidth(2)
+                wav_file.setnchannels(1)
+                silence_bytes = b"\x00" * (int(voice.config.sample_rate * sentence_silence) * 2)
+                for idx, audio_chunk in enumerate(voice.synthesize(text, syn_config=syn_config)):
+                    if idx > 0 and silence_bytes:
+                        wav_file.writeframes(silence_bytes)
+                    wav_file.writeframes(audio_chunk.audio_int16_bytes)
 
         if os.path.exists(temp_wav) and os.path.getsize(temp_wav) > 0:
             sound = AudioSegment.from_file(temp_wav)
@@ -1526,8 +1584,34 @@ def api_save_config(new_config: dict = Body(...)):
     new_audio["tts_mode"] = new_mode
     new_audio["tts_mode_selected"] = True
 
+    if "local_sentence_silence" in new_audio:
+        new_audio["local_sentence_silence"] = _clamp_float(new_audio["local_sentence_silence"], DEFAULT_LOCAL_SENTENCE_SILENCE, 0.0, 5.0)
+    else:
+        new_audio["local_sentence_silence"] = _clamp_float(old_audio.get("local_sentence_silence", DEFAULT_LOCAL_SENTENCE_SILENCE), DEFAULT_LOCAL_SENTENCE_SILENCE, 0.0, 5.0)
+
+    if "local_noise_scale" in new_audio:
+        new_audio["local_noise_scale"] = _clamp_float(new_audio["local_noise_scale"], DEFAULT_LOCAL_NOISE_SCALE, 0.0, 1.0)
+    else:
+        new_audio["local_noise_scale"] = _clamp_float(old_audio.get("local_noise_scale", DEFAULT_LOCAL_NOISE_SCALE), DEFAULT_LOCAL_NOISE_SCALE, 0.0, 1.0)
+
+    if "local_noise_w_scale" in new_audio:
+        new_audio["local_noise_w_scale"] = _clamp_float(new_audio["local_noise_w_scale"], DEFAULT_LOCAL_NOISE_W_SCALE, 0.0, 1.0)
+    else:
+        new_audio["local_noise_w_scale"] = _clamp_float(old_audio.get("local_noise_w_scale", DEFAULT_LOCAL_NOISE_W_SCALE), DEFAULT_LOCAL_NOISE_W_SCALE, 0.0, 1.0)
+
+    if "local_normalize_audio" in new_audio:
+        new_audio["local_normalize_audio"] = bool(new_audio["local_normalize_audio"])
+    else:
+        new_audio["local_normalize_audio"] = bool(old_audio.get("local_normalize_audio", DEFAULT_LOCAL_NORMALIZE_AUDIO))
+
     if new_mode == "external":
-        new_audio["external_voice"] = new_audio.get("voice") or new_audio.get("external_voice") or DEFAULT_EXTERNAL_VOICE
+        ext_voice = str(new_audio.get("external_voice") or new_audio.get("voice") or "").strip()
+        if not ext_voice or ext_voice.startswith("de_DE-"):
+            ext_voice = str(new_audio.get("voice") or old_audio.get("external_voice") or DEFAULT_EXTERNAL_VOICE).strip()
+        if not ext_voice or ext_voice.startswith("de_DE-"):
+            ext_voice = DEFAULT_EXTERNAL_VOICE
+        new_audio["external_voice"] = ext_voice
+        new_audio["voice"] = ext_voice
         new_audio["external_rate"] = new_audio.get("rate") or new_audio.get("external_rate") or DEFAULT_EXTERNAL_RATE
         new_audio.setdefault("local_voice", old_audio.get("local_voice", DEFAULT_LOCAL_VOICE))
         new_audio.setdefault("local_rate", old_audio.get("local_rate", DEFAULT_LOCAL_RATE))
@@ -1750,73 +1834,191 @@ def api_restart():
     threading.Thread(target=do_restart, daemon=True).start()
     return {"status": "ok", "message": "Neustart eingeleitet..."}
 
+def _inspect_current_container():
+    """Ermittelt Container-ID, Image-ID und Host-Installationsverzeichnis über docker inspect."""
+    candidates = []
+    hostname = os.environ.get("HOSTNAME", "").strip()
+    if hostname:
+        candidates.append(hostname)
+    candidates.extend(["alarmdurchsage-pi", "alarmdurchsage"])
+
+    for candidate in candidates:
+        try:
+            raw = subprocess.check_output(
+                ["docker", "inspect", candidate],
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=10,
+            )
+            data = json.loads(raw)
+            if not data or not isinstance(data, list):
+                continue
+            info = data[0]
+            container_id = str(info.get("Id") or info.get("Name") or "").lstrip("/").strip()
+            image_id = str(info.get("Image") or info.get("ImageID") or "").strip()
+            host_install_dir = ""
+            for mount in info.get("Mounts", []) or []:
+                dest = str(mount.get("Destination") or "").rstrip("/")
+                src = str(mount.get("Source") or "").strip()
+                if dest == "/app" and src:
+                    host_install_dir = src.rstrip("/") or "/"
+                    break
+            return {
+                "container_id": container_id,
+                "image_id": image_id,
+                "host_install_dir": host_install_dir,
+            }
+        except Exception:
+            continue
+    return {"container_id": "", "image_id": "", "host_install_dir": ""}
+
+
 @app.delete("/api/uninstall")
 def api_uninstall(session_token: Optional[str] = Cookie(None)):
     if session_token not in active_sessions or active_sessions.get(session_token) != "admin":
         raise HTTPException(status_code=401, detail="Unauthorized (Admin only)")
-        
-    logger.warning("Benutzer hat Deinstallation angefordert. Führe Uninstaller aus...")
-    
+
+    logger.warning("Benutzer hat Deinstallation angefordert. Führe Uninstaller im eigenen Prozess aus...")
+
     def do_uninstall():
-        time.sleep(2)
+        time.sleep(1.5)
         install_dir = os.path.dirname(os.path.abspath(__file__))
-        is_docker = os.path.exists("/.dockerenv")
-        
-        if is_docker:
-            logger.info("Docker Installation erkannt. Lösche Container...")
+        is_container = os.path.exists("/.dockerenv") or os.path.exists("/run/.containerenv")
+
+        if is_container:
+            import shlex
+            logger.info("Container-Installation (Docker/Podman) erkannt. Starte entkoppelte Deinstallation...")
+            meta = _inspect_current_container()
+            cid = meta["container_id"]
+            img_id = meta["image_id"]
+            host_dir = meta["host_install_dir"]
+
+            if img_id and host_dir:
+                # Primärer Pfad (DietPi & Linux Docker/Podman): Script auf dem Host komplett entkoppelt ausführen
+                q_host_dir = shlex.quote(host_dir)
+                q_cid = shlex.quote(cid)
+                q_img = shlex.quote(img_id)
+                host_cmd = (
+                    f"if [ -f {q_host_dir}/uninstall_linux.sh ]; then "
+                    f"  tr -d '\\r' < {q_host_dir}/uninstall_linux.sh > /tmp/alarm_durchsage_uninstall.sh && "
+                    f"  chmod 755 /tmp/alarm_durchsage_uninstall.sh && "
+                    f"  if command -v systemd-run >/dev/null 2>&1; then "
+                    f"    systemd-run --unit=\"alarmdurchsage-uninstall-$(date +%s)\" --collect "
+                    f"      /bin/bash /tmp/alarm_durchsage_uninstall.sh --auto --delete-dir "
+                    f"      --install-dir {q_host_dir} --container-id {q_cid} --image-id {q_img}; "
+                    f"  else "
+                    f"    if [ -w /sys/fs/cgroup/cgroup.procs ]; then echo $$ > /sys/fs/cgroup/cgroup.procs 2>/dev/null || true; fi; "
+                    f"    nohup /bin/bash /tmp/alarm_durchsage_uninstall.sh --auto --delete-dir "
+                    f"      --install-dir {q_host_dir} --container-id {q_cid} --image-id {q_img} "
+                    f"      </dev/null >/tmp/alarmdurchsage_uninstall.log 2>&1 & "
+                    f"  fi; "
+                    f"else exit 42; fi"
+                )
+                try:
+                    res = subprocess.run(
+                        [
+                            "docker", "run", "--rm", "--privileged", "--pid=host",
+                            img_id,
+                            "nsenter", "-t", "1", "-m", "-u", "-i", "-n", "-p", "--",
+                            "/bin/sh", "-c", host_cmd,
+                        ],
+                        capture_output=True,
+                        text=True,
+                        timeout=30,
+                    )
+                    if res.returncode == 0:
+                        logger.info("Host-Deinstallation erfolgreich entkoppelt gestartet (uninstall_linux.sh). Container wird gleich beendet.")
+                        return
+                    logger.warning(f"Host-nsenter-Deinstallation fehlgeschlagen (rc={res.returncode}): {res.stderr.strip()}")
+                except Exception as e:
+                    logger.warning(f"Host-nsenter-Deinstallation nicht möglich ({e}). Nutze Fallback über Sibling-Container...")
+
+            # Fallback (z. B. Docker Desktop / nicht-privilegierter Container)
             try:
-                subprocess.Popen(["docker", "compose", "down", "--rmi", "all", "-v"], cwd=install_dir)
+                fallback_img = img_id or "alpine:latest"
+                q_cid = shlex.quote(cid)
+                q_img = shlex.quote(img_id)
+                fallback_cmd = (
+                    "sleep 2; "
+                    f"docker rm -f {q_cid} alarmdurchsage alarmdurchsage-pi 2>/dev/null || true; "
+                    f"docker rmi -f alarm_durchsage-alarmdurchsage-pi alarm_durchsage-alarmdurchsage {q_img} 2>/dev/null || true"
+                )
+                subprocess.Popen(
+                    [
+                        "docker", "run", "-d", "--rm",
+                        "-v", "/var/run/docker.sock:/var/run/docker.sock",
+                        fallback_img,
+                        "/bin/sh", "-c", fallback_cmd,
+                    ],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                logger.info("Fallback-Sibling-Container zur Deinstallation gestartet.")
             except Exception as e:
-                logger.error(f"Docker uninstall failed: {e}")
-            os._exit(0)
-        
+                logger.error(f"Container-Deinstallation (Fallback) fehlgeschlagen: {e}")
+
         elif platform.system() == "Windows":
-            logger.info("Windows Native Installation erkannt. Erstelle Uninstall-Skript...")
-            import tempfile
+            logger.info("Windows Native Installation erkannt. Starte uninstall_windows.bat entkoppelt...")
+            src_bat = os.path.join(install_dir, "uninstall_windows.bat")
             temp_dir = tempfile.gettempdir()
-            bat_path = os.path.join(temp_dir, "alarm_durchsage_uninstall.bat")
-            
-            appdata = os.environ.get('APPDATA', '')
-            shortcut_path = os.path.join(appdata, "Microsoft", "Windows", "Start Menu", "Programs", "Startup", "AlarmDurchsageServer.lnk")
-            
-            with open(bat_path, "w", encoding="utf-8") as f:
-                f.write("@echo off\n")
-                f.write("timeout /t 2 /nobreak >nul\n")
-                f.write(f"taskkill /F /PID {os.getpid()} >nul 2>&1\n")
-                f.write(f"if exist \"{shortcut_path}\" del /f /q \"{shortcut_path}\"\n")
-                f.write("set count=0\n")
-                f.write(":retry\n")
-                f.write("timeout /t 1 /nobreak >nul\n")
-                f.write(f"rmdir /s /q \"{install_dir}\" >nul 2>&1\n")
-                f.write(f"if exist \"{install_dir}\" (\n")
-                f.write("    set /a count+=1\n")
-                f.write("    if %count% lss 10 goto retry\n")
-                f.write(")\n")
-                f.write(f"del \"%~f0\"\n")
-            
-            CREATE_NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0x08000000)
-            subprocess.Popen(["cmd.exe", "/c", "start", "/b", "", bat_path], creationflags=CREATE_NO_WINDOW, cwd=temp_dir)
-            os._exit(0)
-            
+            temp_bat = os.path.join(temp_dir, "alarm_durchsage_uninstall.bat")
+            if not os.path.exists(src_bat):
+                logger.error(f"uninstall_windows.bat nicht gefunden unter: {src_bat}")
+                return
+            try:
+                shutil.copy2(src_bat, temp_bat)
+                env = os.environ.copy()
+                env["UNINSTALL_AUTO"] = "1"
+                env["UNINSTALL_DIR"] = install_dir
+                env["UNINSTALL_PID"] = str(os.getpid())
+
+                DETACHED_PROCESS = getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
+                CREATE_NEW_PROCESS_GROUP = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+                CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+                subprocess.Popen(
+                    f'cmd.exe /c ""{temp_bat}""',
+                    cwd=temp_dir,
+                    env=env,
+                    creationflags=DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW,
+                    close_fds=True,
+                )
+                os._exit(0)
+            except Exception as e:
+                logger.error(f"Fehler beim Starten von uninstall_windows.bat: {e}")
+
         else:
-            logger.info("Linux Native Installation erkannt. Erstelle Uninstall-Skript...")
+            logger.info("Linux Native Installation erkannt. Starte uninstall_linux.sh entkoppelt...")
+            src_sh = os.path.join(install_dir, "uninstall_linux.sh")
             sh_path = "/tmp/alarm_durchsage_uninstall.sh"
-            with open(sh_path, "w", encoding="utf-8", newline='\n') as f:
-                f.write("#!/bin/bash\n")
-                f.write("sleep 2\n")
-                f.write(f"kill -9 {os.getpid()} 2>/dev/null || true\n")
-                f.write("if systemctl is-active --quiet alarm-network-fix.service; then\n")
-                f.write("  systemctl stop alarm-network-fix.service || true\n")
-                f.write("  systemctl disable alarm-network-fix.service || true\n")
-                f.write("  rm -f /etc/systemd/system/alarm-network-fix.service\n")
-                f.write("  systemctl daemon-reload || true\n")
-                f.write("fi\n")
-                f.write(f"rm -rf \"{install_dir}\"\n")
-                f.write(f"rm -f \"$0\"\n")
-            
-            os.chmod(sh_path, 0o777)
-            subprocess.Popen(["nohup", "bash", sh_path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, preexec_fn=os.setsid)
-            os._exit(0)
+            if not os.path.exists(src_sh):
+                logger.error(f"uninstall_linux.sh nicht gefunden unter: {src_sh}")
+                return
+            try:
+                with open(src_sh, "rb") as f_in:
+                    content = f_in.read().replace(b"\r\n", b"\n")
+                with open(sh_path, "wb") as f_out:
+                    f_out.write(content)
+                os.chmod(sh_path, 0o755)
+                log_fh = open("/tmp/alarmdurchsage_uninstall.log", "ab")
+                subprocess.Popen(
+                    [
+                        "/bin/bash", sh_path,
+                        "--auto",
+                        "--delete-dir",
+                        "--install-dir", install_dir,
+                        "--pid", str(os.getpid()),
+                    ],
+                    cwd="/tmp",
+                    stdin=subprocess.DEVNULL,
+                    stdout=log_fh,
+                    stderr=log_fh,
+                    start_new_session=True,
+                    close_fds=True,
+                )
+                log_fh.close()
+                os._exit(0)
+            except Exception as e:
+                logger.error(f"Fehler beim Starten von uninstall_linux.sh: {e}")
 
     threading.Thread(target=do_uninstall, daemon=True).start()
     return {"status": "ok", "message": "Deinstallation gestartet. System wird entfernt..."}

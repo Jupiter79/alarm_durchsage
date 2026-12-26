@@ -23,9 +23,19 @@
         "reconnect_hours": 19
     },
     "audio": {
+        "tts_mode": "local",
+        "tts_mode_selected": false,
         "voice": "de_DE-thorsten-medium",
+        "rate": "-30%",
+        "external_voice": "de-DE-KillianNeural",
+        "external_rate": "-10%",
+        "local_voice": "de_DE-thorsten-medium",
+        "local_rate": "-30%",
+        "local_sentence_silence": 0.4,
+        "local_noise_scale": 0.667,
+        "local_noise_w_scale": 0.8,
+        "local_normalize_audio": true,
         "gain_db": 9,
-        "rate": "-45%",
         "gong_pause_sec": 1,
         "output_device": ""
     },

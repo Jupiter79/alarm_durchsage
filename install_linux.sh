@@ -2,10 +2,13 @@
 set -e
 
 KEEP_NETWORK=true
+TARGET_BRANCH="main"
 
 for arg in "$@"; do
     if [ "$arg" == "--install-networkmanager" ]; then
         KEEP_NETWORK=false
+    elif [ "$arg" == "--dev" ]; then
+        TARGET_BRANCH="dev"
     fi
 done
 
@@ -32,6 +35,9 @@ fi
 
 echo "====================================================="
 echo " Alarmdurchsage - Linux Installer"
+if [ "$TARGET_BRANCH" = "dev" ]; then
+    echo " (Branch: dev)"
+fi
 if [ "$IS_DIETPI" = true ]; then
     echo " (Erkannt: DietPi-System / $ARCH)"
 elif [ "$IS_RPI" = true ]; then
@@ -256,15 +262,24 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" &>/dev/null && pwd)"
 if [ -f "$SCRIPT_DIR/docker-compose.yml" ] && [ -f "$SCRIPT_DIR/durchsage.py" ]; then
     INSTALL_DIR="$SCRIPT_DIR"
     echo "Installationsskript wird direkt im Projektordner ausgeführt: $INSTALL_DIR"
+    if [ "$TARGET_BRANCH" = "dev" ] && [ -d "$INSTALL_DIR/.git" ]; then
+        echo "Wechsle auf Branch '$TARGET_BRANCH' und hole Updates..."
+        cd "$INSTALL_DIR"
+        git fetch origin "$TARGET_BRANCH" || true
+        git checkout "$TARGET_BRANCH" || git checkout -b "$TARGET_BRANCH" "origin/$TARGET_BRANCH" || true
+        git pull origin "$TARGET_BRANCH" || true
+    fi
 else
     INSTALL_DIR="$HOME/alarm_durchsage"
     if [ ! -d "$INSTALL_DIR" ]; then
-        echo "Klone Projekt nach $INSTALL_DIR..."
-        git clone https://github.com/Jupiter79/alarm_durchsage.git "$INSTALL_DIR"
+        echo "Klone Projekt (Branch: $TARGET_BRANCH) nach $INSTALL_DIR..."
+        git clone -b "$TARGET_BRANCH" https://github.com/Jupiter79/alarm_durchsage.git "$INSTALL_DIR"
     else
-        echo "Verzeichnis existiert bereits. Hole neueste Updates..."
+        echo "Verzeichnis existiert bereits. Hole neueste Updates (Branch: $TARGET_BRANCH)..."
         cd "$INSTALL_DIR"
-        git pull || true
+        git fetch origin "$TARGET_BRANCH" || true
+        git checkout "$TARGET_BRANCH" || git checkout -b "$TARGET_BRANCH" "origin/$TARGET_BRANCH" || true
+        git pull origin "$TARGET_BRANCH" || true
     fi
 fi
 

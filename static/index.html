@@ -61,11 +61,16 @@
                     Bitte wähle aus, wie die Sprachdurchsagen generiert werden sollen. Du kannst dies später jederzeit in der Konfiguration ändern.
                 </p>
 
+                <div class="alert alert-info mb-4" id="tts-update-info" style="display:none; border-left: 4px solid #0dcaf0;">
+                    <i class="fa-solid fa-circle-info me-2"></i>
+                    <strong>Update erkannt:</strong> Bis du hier eine Auswahl triffst, läuft deine bisherige Sprachausgabe (<strong id="tts-update-current-mode"></strong>) im Hintergrund normal weiter.
+                </div>
+
                 <div class="row g-3 mb-4">
                     <div class="col-md-6">
                         <div class="tts-mode-card h-100" data-tts-mode="external" onclick="selectSetupTtsMode('external')">
                             <div class="d-flex justify-content-between align-items-start mb-2">
-                                <h5 class="mb-0 text-dark"><i class="fa-solid fa-cloud text-primary me-2"></i>Extern (Bing TTS API)</h5>
+                                <h5 class="mb-0 text-dark"><i class="fa-solid fa-cloud text-primary me-2"></i>Extern (Bing TTS API)<span class="badge bg-secondary ms-2 tts-active-badge" style="display:none; font-size: 0.7rem;">Aktuell aktiv</span></h5>
                                 <input class="form-check-input mt-1" type="radio" name="setup_tts_mode" value="external">
                             </div>
                             <p class="small text-muted mb-2">
@@ -81,6 +86,7 @@
                                         Die Textdaten werden zur Echtzeit-Umwandlung verschlüsselt an Server von Microsoft gesendet
                                         (Ziel-URL: <code>wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1</code>).
                                         Es erfolgt somit eine Weitergabe von Einsatztexten an Drittanbieter.
+                                        <strong>Hinweis:</strong> Telefonnummern aus den Einsatzdetails werden vom System vorab automatisch herausgeschnitten und nicht an Microsoft übertragen.
                                     </p>
                                     <p class="mb-2">
                                         Laut Microsoft-Dokumentation zu den Prebuilt Neural Voices werden weder eingegebener Text noch generiertes Audio dauerhaft in Microsoft-Logs gespeichert:
@@ -99,7 +105,7 @@
                     <div class="col-md-6">
                         <div class="tts-mode-card h-100" data-tts-mode="local" onclick="selectSetupTtsMode('local')">
                             <div class="d-flex justify-content-between align-items-start mb-2">
-                                <h5 class="mb-0 text-dark"><i class="fa-solid fa-shield-halved text-success me-2"></i>Lokal (Offline / Piper)</h5>
+                                <h5 class="mb-0 text-dark"><i class="fa-solid fa-shield-halved text-success me-2"></i>Lokal (Offline / Piper)<span class="badge bg-secondary ms-2 tts-active-badge" style="display:none; font-size: 0.7rem;">Aktuell aktiv</span></h5>
                                 <input class="form-check-input mt-1" type="radio" name="setup_tts_mode" value="local">
                             </div>
                             <p class="small text-muted mb-2">
@@ -340,7 +346,7 @@
                     
                     <div id="uninstall-container" class="mt-5 pt-4 border-top" style="display: none;">
                         <h4 class="text-danger mb-3">Gefahrenzone</h4>
-                        <p class="text-muted mb-3">Entfernt das Programm aus dem Autostart und löscht den gesamten Installationsordner unwiderruflich. (Python und andere Hilfsprogramme bleiben auf dem PC installiert).</p>
+                        <p class="text-muted mb-3">Entfernt das Programm vollständig (unter Linux/Raspberry Pi inkl. Docker-Container, Images und Systemdienst; unter Windows inkl. Autostart-Eintrag) und löscht den gesamten Installationsordner unwiderruflich. (Systempakete wie Python oder Docker bleiben installiert.)</p>
                         <button type="button" class="btn btn-danger" onclick="uninstallSystem()">
                             <i class="fa-solid fa-trash-can me-2"></i>System komplett deinstallieren
                         </button>
