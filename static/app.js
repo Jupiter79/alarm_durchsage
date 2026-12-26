@@ -1697,7 +1697,6 @@ function _startUpdatePolling(initialBootId, startedAtMs) {
         }
     }, 1000);
 
-    let attempts = 0;
     let wentDown = false;
 
     const finishSuccess = (msg) => {
@@ -1711,11 +1710,19 @@ function _startUpdatePolling(initialBootId, startedAtMs) {
     };
 
     updatePollTimer = setInterval(async () => {
-        attempts++;
         try {
             const res = await fetch('/api/update_status', { cache: 'no-store' });
-            if (res.status === 401 && wentDown) {
-                finishSuccess('Neuer Server gestartet! Seite wird neu geladen...');
+            if (res.status === 401) {
+                try {
+                    const authRes = await fetch('/api/auth_status', { cache: 'no-store' });
+                    if (authRes.ok) {
+                        const authData = await authRes.json();
+                        if ((authData.boot_id && initialBootId && authData.boot_id !== initialBootId) || (!initialBootId && wentDown)) {
+                            finishSuccess('Neuer Server gestartet! Seite wird neu geladen...');
+                            return;
+                        }
+                    }
+                } catch (e2) {}
                 return;
             }
             if (res.ok) {
@@ -1736,7 +1743,7 @@ function _startUpdatePolling(initialBootId, startedAtMs) {
                     return;
                 }
 
-                if (wentDown && (st.state === 'done' || st.state === 'idle')) {
+                if (!initialBootId && wentDown && (st.state === 'done' || st.state === 'idle')) {
                     finishSuccess('Update abgeschlossen! Seite wird neu geladen...');
                     return;
                 }
@@ -1750,13 +1757,13 @@ function _startUpdatePolling(initialBootId, startedAtMs) {
             });
         }
 
-        if (attempts > 300) {
+        if (Date.now() - startMs > 15 * 60 * 1000) {
             _stopUpdateTimers();
             _renderUpdateProgress({
                 state: 'error',
                 percent: 90,
                 step: 'Zeitüberschreitung beim Warten auf den Neustart.',
-                error: 'Das Update dauert ungewöhnlich lange (über 10 Minuten). Bitte prüfe das Programmlog oder lade die Seite manuell neu.'
+                error: 'Das Update dauert ungewöhnlich lange (über 15 Minuten). Bitte prüfe das Programmlog oder lade die Seite manuell neu.'
             });
             if (btn) {
                 btn.innerHTML = '<i class="fa-solid fa-arrows-rotate me-2"></i>Jetzt aktualisieren';
