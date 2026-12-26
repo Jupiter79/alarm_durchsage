@@ -188,6 +188,7 @@ echo.
 echo [5/5] Richte Autostart ein...
 echo [5/5] Richte Autostart ein... >> "%LOGFILE%"
 set "AUTOSTART_DIR=%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup"
+set "STARTMENU_DIR=%APPDATA%\Microsoft\Windows\Start Menu\Programs"
 set "START_BAT=%INSTALL_DIR%\start_alarm_durchsage.bat"
 
 :: Batch-Skript erstellen zum Starten
@@ -198,7 +199,7 @@ echo "%PYTHON_CMD%" durchsage.py
 ) > "%START_BAT%"
 echo Start-Skript erstellt unter: %START_BAT% >> "%LOGFILE%"
 
-:: Shortcut im Autostart-Ordner erstellen via PowerShell
+:: Shortcuts im Autostart-Ordner und Startmenue erstellen via PowerShell
 set "SHORTCUT_SCRIPT=%INSTALL_DIR%\create_shortcut.ps1"
 (
 echo $WshShell = New-Object -comObject WScript.Shell
@@ -208,11 +209,17 @@ echo $Shortcut.Arguments = '-WindowStyle Hidden -Command "Start-Process cmd -Arg
 echo $Shortcut.WorkingDirectory = "%INSTALL_DIR%"
 echo $Shortcut.Description = "Alarm Durchsage Server Autostart"
 echo $Shortcut.Save^(^)
+echo $MenuShortcut = $WshShell.CreateShortcut("%STARTMENU_DIR%\Alarmdurchsage Server.lnk"^)
+echo $MenuShortcut.TargetPath = "powershell.exe"
+echo $MenuShortcut.Arguments = '-WindowStyle Hidden -Command "Start-Process cmd -ArgumentList ''/c \"%START_BAT%\"'' -WindowStyle Hidden"'
+echo $MenuShortcut.WorkingDirectory = "%INSTALL_DIR%"
+echo $MenuShortcut.Description = "Alarmdurchsage Server starten"
+echo $MenuShortcut.Save^(^)
 ) > "%SHORTCUT_SCRIPT%"
 
 powershell -ExecutionPolicy Bypass -File "%SHORTCUT_SCRIPT%" >> "%LOGFILE%" 2>&1
 del "%SHORTCUT_SCRIPT%"
-echo Shortcut im Autostart erstellt. >> "%LOGFILE%"
+echo Shortcuts im Autostart und Startmenue erstellt. >> "%LOGFILE%"
 
 echo.
 echo =========================================

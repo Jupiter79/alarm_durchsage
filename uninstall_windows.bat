@@ -109,6 +109,12 @@ if exist "%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\AlarmDurchsage
 if exist "%ProgramData%\Microsoft\Windows\Start Menu\Programs\Startup\AlarmDurchsageServer.lnk" (
     del /f /q "%ProgramData%\Microsoft\Windows\Start Menu\Programs\Startup\AlarmDurchsageServer.lnk" >nul 2>&1
 )
+if exist "%APPDATA%\Microsoft\Windows\Start Menu\Programs\Alarmdurchsage Server.lnk" (
+    del /f /q "%APPDATA%\Microsoft\Windows\Start Menu\Programs\Alarmdurchsage Server.lnk" >nul 2>&1
+)
+if exist "%ProgramData%\Microsoft\Windows\Start Menu\Programs\Alarmdurchsage Server.lnk" (
+    del /f /q "%ProgramData%\Microsoft\Windows\Start Menu\Programs\Alarmdurchsage Server.lnk" >nul 2>&1
+)
 
 :: 4. Arbeitsverzeichnis aus dem Installationsordner weglegen
 cd /d "%TEMP%" >nul 2>&1
