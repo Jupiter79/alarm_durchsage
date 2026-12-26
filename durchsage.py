@@ -1541,22 +1541,25 @@ def api_update_run(session_token: Optional[str] = Cookie(None)):
             
             is_docker = os.path.exists("/.dockerenv") or os.path.exists("/run/.containerenv")
             if is_docker:
-                logger.info("Docker Installation erkannt. Installiere Abhängigkeiten und baue Container neu...")
+                logger.info("Container-Installation erkannt. Installiere Abhängigkeiten und starte Container neu...")
                 try:
                     subprocess.run([sys.executable, "-m", "pip", "install", "--no-cache-dir", "-r", "requirements.txt"], cwd=cwd, check=True)
                 except Exception as e:
                     logger.error(f"Fehler beim Installieren der Abhängigkeiten im Container: {e}")
                 time.sleep(1)
+                restarted = False
                 try:
-                    services = subprocess.check_output(["docker", "compose", "ps", "--services"], text=True, cwd=cwd).strip().split('\n')
-                    services = [s for s in services if s]
-                    if services:
-                        subprocess.run(["docker", "compose", "up", "-d", "--build"] + services, check=True, cwd=cwd)
-                    else:
-                        subprocess.run(["docker", "compose", "up", "-d", "--build"], check=True, cwd=cwd)
+                    meta = _inspect_current_container()
+                    cid = meta.get("container_id", "")
+                    if cid:
+                        st, _ = _docker_sock_request("POST", f"/containers/{cid}/restart", timeout=15)
+                        if st in (200, 204):
+                            restarted = True
                 except Exception as ex:
-                    logger.error(f"Fehler beim Docker Compose Build/Restart: {ex}")
-                os._exit(0)
+                    logger.warning(f"Container-Neustart über docker.sock fehlgeschlagen ({ex}), nutze Prozess-Neustart...")
+                if not restarted:
+                    os.execv(sys.executable, [sys.executable, os.path.abspath(__file__)])
+                return
             elif platform.system() == "Windows":
                 logger.info("Windows Installation erkannt. Starte externes Update-Skript (vermeidet DLL-Sperren)...")
                 bat_start = os.path.join(cwd, "start_alarm_durchsage.bat")
