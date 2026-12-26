@@ -1834,8 +1834,59 @@ def api_restart():
     threading.Thread(target=do_restart, daemon=True).start()
     return {"status": "ok", "message": "Neustart eingeleitet..."}
 
+def _docker_sock_request(method: str, path: str, body: Optional[dict] = None, timeout: int = 30):
+    """Sendet einen HTTP-Request direkt über den Unix-Socket /var/run/docker.sock (funktioniert ohne docker-CLI)."""
+    import http.client
+    import socket
+
+    sock_path = "/var/run/docker.sock"
+    if not os.path.exists(sock_path):
+        raise FileNotFoundError(f"{sock_path} nicht gefunden")
+
+    class _UnixHTTPConnection(http.client.HTTPConnection):
+        def __init__(self, unix_socket_path, timeout=30):
+            super().__init__("localhost", timeout=timeout)
+            self.unix_socket_path = unix_socket_path
+
+        def connect(self):
+            self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            self.sock.settimeout(self.timeout)
+            self.sock.connect(self.unix_socket_path)
+
+    conn = _UnixHTTPConnection(sock_path, timeout=timeout)
+    headers = {"Host": "localhost"}
+    payload = None
+    if body is not None:
+        payload = json.dumps(body).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    try:
+        conn.request(method, path, body=payload, headers=headers)
+        resp = conn.getresponse()
+        raw = resp.read().decode("utf-8", errors="replace")
+        return resp.status, raw
+    finally:
+        conn.close()
+
+
+def _parse_container_inspect(info: dict) -> dict:
+    container_id = str(info.get("Id") or info.get("Name") or "").lstrip("/").strip()
+    image_id = str(info.get("Image") or info.get("ImageID") or "").strip()
+    host_install_dir = ""
+    for mount in info.get("Mounts", []) or []:
+        dest = str(mount.get("Destination") or "").rstrip("/")
+        src = str(mount.get("Source") or "").strip()
+        if dest == "/app" and src:
+            host_install_dir = src.rstrip("/") or "/"
+            break
+    return {
+        "container_id": container_id,
+        "image_id": image_id,
+        "host_install_dir": host_install_dir,
+    }
+
+
 def _inspect_current_container():
-    """Ermittelt Container-ID, Image-ID und Host-Installationsverzeichnis über docker inspect."""
+    """Ermittelt Container-ID, Image-ID und Host-Installationsverzeichnis über docker.sock oder docker inspect."""
     candidates = []
     hostname = os.environ.get("HOSTNAME", "").strip()
     if hostname:
@@ -1844,32 +1895,29 @@ def _inspect_current_container():
 
     for candidate in candidates:
         try:
-            raw = subprocess.check_output(
-                ["docker", "inspect", candidate],
-                stderr=subprocess.DEVNULL,
-                text=True,
-                timeout=10,
-            )
-            data = json.loads(raw)
-            if not data or not isinstance(data, list):
-                continue
-            info = data[0]
-            container_id = str(info.get("Id") or info.get("Name") or "").lstrip("/").strip()
-            image_id = str(info.get("Image") or info.get("ImageID") or "").strip()
-            host_install_dir = ""
-            for mount in info.get("Mounts", []) or []:
-                dest = str(mount.get("Destination") or "").rstrip("/")
-                src = str(mount.get("Source") or "").strip()
-                if dest == "/app" and src:
-                    host_install_dir = src.rstrip("/") or "/"
-                    break
-            return {
-                "container_id": container_id,
-                "image_id": image_id,
-                "host_install_dir": host_install_dir,
-            }
+            status_code, raw = _docker_sock_request("GET", f"/containers/{candidate}/json", timeout=10)
+            if status_code == 200:
+                info = json.loads(raw)
+                if isinstance(info, dict):
+                    return _parse_container_inspect(info)
         except Exception:
-            continue
+            pass
+
+    if shutil.which("docker"):
+        for candidate in candidates:
+            try:
+                raw = subprocess.check_output(
+                    ["docker", "inspect", candidate],
+                    stderr=subprocess.DEVNULL,
+                    text=True,
+                    timeout=10,
+                )
+                data = json.loads(raw)
+                if data and isinstance(data, list) and isinstance(data[0], dict):
+                    return _parse_container_inspect(data[0])
+            except Exception:
+                continue
+
     return {"container_id": "", "image_id": "", "host_install_dir": ""}
 
 
@@ -1894,7 +1942,7 @@ def api_uninstall(session_token: Optional[str] = Cookie(None)):
             host_dir = meta["host_install_dir"]
 
             if img_id and host_dir:
-                # Primärer Pfad (DietPi & Linux Docker/Podman): Script auf dem Host komplett entkoppelt ausführen
+                # Primärer Pfad (DietPi & Linux Docker/Podman): Script auf dem Host komplett entkoppelt über /var/run/docker.sock ausführen
                 q_host_dir = shlex.quote(host_dir)
                 q_cid = shlex.quote(cid)
                 q_img = shlex.quote(img_id)
@@ -1914,46 +1962,93 @@ def api_uninstall(session_token: Optional[str] = Cookie(None)):
                     f"  fi; "
                     f"else exit 42; fi"
                 )
+                helper_id = ""
                 try:
-                    res = subprocess.run(
-                        [
-                            "docker", "run", "--rm", "--privileged", "--pid=host",
-                            img_id,
-                            "nsenter", "-t", "1", "-m", "-u", "-i", "-n", "-p", "--",
-                            "/bin/sh", "-c", host_cmd,
-                        ],
-                        capture_output=True,
-                        text=True,
-                        timeout=30,
+                    st, raw = _docker_sock_request(
+                        "POST",
+                        "/containers/create",
+                        {
+                            "Image": img_id,
+                            "Cmd": [
+                                "nsenter", "-t", "1", "-m", "-u", "-i", "-n", "-p", "--",
+                                "/bin/sh", "-c", host_cmd,
+                            ],
+                            "HostConfig": {
+                                "Privileged": True,
+                                "PidMode": "host",
+                            },
+                        },
+                        timeout=15,
                     )
-                    if res.returncode == 0:
-                        logger.info("Host-Deinstallation erfolgreich entkoppelt gestartet (uninstall_linux.sh). Container wird gleich beendet.")
-                        return
-                    logger.warning(f"Host-nsenter-Deinstallation fehlgeschlagen (rc={res.returncode}): {res.stderr.strip()}")
+                    if st in (200, 201):
+                        helper_id = json.loads(raw).get("Id", "")
+                        if helper_id:
+                            st_start, raw_start = _docker_sock_request("POST", f"/containers/{helper_id}/start", timeout=15)
+                            if st_start in (200, 204):
+                                st_wait, raw_wait = _docker_sock_request("POST", f"/containers/{helper_id}/wait", timeout=30)
+                                exit_code = json.loads(raw_wait).get("StatusCode", 1) if st_wait == 200 else 1
+                                try:
+                                    _docker_sock_request("DELETE", f"/containers/{helper_id}?force=1", timeout=10)
+                                except Exception:
+                                    pass
+                                if exit_code == 0:
+                                    logger.info("Host-Deinstallation erfolgreich entkoppelt gestartet (uninstall_linux.sh). Container wird gleich beendet.")
+                                    return
+                                logger.warning(f"Host-nsenter-Deinstallation fehlgeschlagen (rc={exit_code}).")
+                            else:
+                                logger.warning(f"Helper-Container Start fehlgeschlagen (HTTP {st_start}): {raw_start}")
+                    else:
+                        logger.warning(f"Helper-Container Erstellung fehlgeschlagen (HTTP {st}): {raw}")
                 except Exception as e:
                     logger.warning(f"Host-nsenter-Deinstallation nicht möglich ({e}). Nutze Fallback über Sibling-Container...")
+                finally:
+                    if helper_id:
+                        try:
+                            _docker_sock_request("DELETE", f"/containers/{helper_id}?force=1", timeout=10)
+                        except Exception:
+                            pass
 
-            # Fallback (z. B. Docker Desktop / nicht-privilegierter Container)
+            # Fallback (z. B. Docker Desktop / nicht-privilegierter Container): Sibling-Container über docker.sock (ohne docker-CLI)
             try:
-                fallback_img = img_id or "alpine:latest"
-                q_cid = shlex.quote(cid)
-                q_img = shlex.quote(img_id)
-                fallback_cmd = (
-                    "sleep 2; "
-                    f"docker rm -f {q_cid} alarmdurchsage alarmdurchsage-pi 2>/dev/null || true; "
-                    f"docker rmi -f alarm_durchsage-alarmdurchsage-pi alarm_durchsage-alarmdurchsage {q_img} 2>/dev/null || true"
+                fallback_img = img_id or "python:3.11-slim"
+                py_cleanup = (
+                    "import http.client, json, os, socket, time; "
+                    "time.sleep(2); "
+                    "c_targets = [x for x in [" + repr(cid) + ", 'alarmdurchsage-pi', 'alarmdurchsage'] if x]; "
+                    "i_targets = [x for x in ['alarm_durchsage-alarmdurchsage-pi', 'alarm_durchsage-alarmdurchsage', " + repr(img_id) + "] if x]; "
+                    "\ndef req(m, p):\n"
+                    "    conn = http.client.HTTPConnection('localhost', timeout=15)\n"
+                    "    conn.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)\n"
+                    "    conn.sock.connect('/var/run/docker.sock')\n"
+                    "    conn.request(m, p, headers={'Host': 'localhost'})\n"
+                    "    r = conn.getresponse(); r.read(); conn.close()\n"
+                    "for c in c_targets:\n"
+                    "    try: req('DELETE', f'/containers/{c}?force=1')\n"
+                    "    except Exception: pass\n"
+                    "for i in i_targets:\n"
+                    "    try: req('DELETE', f'/images/{i}?force=1')\n"
+                    "    except Exception: pass\n"
                 )
-                subprocess.Popen(
-                    [
-                        "docker", "run", "-d", "--rm",
-                        "-v", "/var/run/docker.sock:/var/run/docker.sock",
-                        fallback_img,
-                        "/bin/sh", "-c", fallback_cmd,
-                    ],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
+                st, raw = _docker_sock_request(
+                    "POST",
+                    "/containers/create",
+                    {
+                        "Image": fallback_img,
+                        "Cmd": [sys.executable, "-c", py_cleanup],
+                        "HostConfig": {
+                            "AutoRemove": True,
+                            "Binds": ["/var/run/docker.sock:/var/run/docker.sock"],
+                        },
+                    },
+                    timeout=15,
                 )
-                logger.info("Fallback-Sibling-Container zur Deinstallation gestartet.")
+                if st in (200, 201):
+                    fb_id = json.loads(raw).get("Id", "")
+                    if fb_id:
+                        _docker_sock_request("POST", f"/containers/{fb_id}/start", timeout=15)
+                        logger.info("Fallback-Sibling-Container zur Deinstallation über docker.sock gestartet.")
+                        return
+                logger.error(f"Fallback-Sibling-Container Erstellung fehlgeschlagen (HTTP {st}): {raw}")
             except Exception as e:
                 logger.error(f"Container-Deinstallation (Fallback) fehlgeschlagen: {e}")
 
