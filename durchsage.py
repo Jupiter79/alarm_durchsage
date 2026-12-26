@@ -1497,16 +1497,42 @@ def api_update_run(session_token: Optional[str] = Cookie(None)):
                     pass
             else:
                 run_git(["fetch", "--tags", "--force"])
-                
-                resp = requests.get("https://api.github.com/repos/Jupiter79/alarm_durchsage/releases/latest", timeout=15)
-                latest_version = resp.json().get("tag_name")
-                
-                if latest_version:
-                    run_git(["reset", "--hard"])
-                    run_git(["checkout", latest_version])
-                    
-                    # Sicherstellen, dass log nicht getrackt wird
-                    subprocess.run(["git", "-c", "safe.directory=*", "rm", "--cached", "log.json"], cwd=cwd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+                try:
+                    resp = requests.get("https://api.github.com/repos/Jupiter79/alarm_durchsage/releases/latest", timeout=15)
+                    if resp.status_code == 200:
+                        latest_version = str(resp.json().get("tag_name") or "").strip() or None
+                    else:
+                        logger.warning(f"GitHub Release-Abfrage lieferte HTTP {resp.status_code}, prüfe lokales Tag als Fallback...")
+                except Exception as req_err:
+                    logger.warning(f"GitHub Release-Abfrage fehlgeschlagen ({req_err}), prüfe lokales Tag als Fallback...")
+
+                if not latest_version:
+                    try:
+                        tag_out = subprocess.check_output(
+                            ["git", "-c", "safe.directory=*", "tag", "--sort=-v:refname"],
+                            cwd=cwd,
+                            text=True,
+                            stderr=subprocess.DEVNULL,
+                            timeout=10,
+                        ).splitlines()
+                        for t in tag_out:
+                            t = t.strip()
+                            if t:
+                                latest_version = t
+                                logger.info(f"Verwende neuesten Git-Tag als Release-Fallback: {latest_version}")
+                                break
+                    except Exception:
+                        pass
+
+                if not latest_version:
+                    raise RuntimeError("Konnte keine aktuelle Release-Version ermitteln.")
+
+                run_git(["reset", "--hard"])
+                run_git(["checkout", latest_version])
+
+                # Sicherstellen, dass log nicht getrackt wird
+                subprocess.run(["git", "-c", "safe.directory=*", "rm", "--cached", "log.json"], cwd=cwd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             
             # Wiederherstellen aus Memory (100% sicher gegen Datei-Wipe)
             if memory_cfg:
@@ -2569,6 +2595,33 @@ def start_socket_service():
         reconnect_wakeup_event.wait(timeout=retry_delay)
 
 
+def _wait_for_port_free(host: str, port: int, timeout_seconds: float = 15.0):
+    import socket
+    bind_host = host if host and host != "0.0.0.0" else "0.0.0.0"
+    deadline = time.time() + timeout_seconds
+    waited = False
+    while time.time() < deadline:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            if platform.system() != "Windows":
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            sock.bind((bind_host, int(port)))
+            sock.close()
+            if waited:
+                logger.info(f"Port {port} ist wieder frei. Starte Webserver...")
+            return
+        except OSError:
+            try:
+                sock.close()
+            except Exception:
+                pass
+            if not waited:
+                logger.info(f"Port {port} ist noch belegt (z. B. Neustart nach Update) – warte bis zu {int(timeout_seconds)}s...")
+                waited = True
+            time.sleep(0.5)
+    logger.warning(f"Port {port} war nach {int(timeout_seconds)}s noch belegt – versuche Start trotzdem.")
+
+
 if __name__ == "__main__":
     logger.info("--- ALARM SERVER GESTARTET ---")
     
@@ -2597,4 +2650,5 @@ if __name__ == "__main__":
     t_reconnect.start()
 
     cfg_live = load_config()
+    _wait_for_port_free(cfg_live["server"]["host"], cfg_live["ui"]["port"])
     uvicorn.run(app, host=cfg_live["server"]["host"], port=cfg_live["ui"]["port"], log_level="error")

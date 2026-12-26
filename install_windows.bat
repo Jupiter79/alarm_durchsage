@@ -1,11 +1,6 @@
 @echo off
 setlocal enabledelayedexpansion
 
-set "TARGET_BRANCH=main"
-for %%A in (%*) do (
-    if /I "%%~A"=="--dev" set "TARGET_BRANCH=dev"
-)
-
 :: --- Administratorrechte anfordern ---
 net session >nul 2>&1
 if %errorLevel% NEQ 0 (
@@ -19,16 +14,51 @@ if %errorLevel% NEQ 0 (
 )
 :: -------------------------------------
 
+set "DEV_MODE=0"
+set "TARGET_VERSION="
+set "RESOLVED_REF="
+
+:parse_args
+if "%~1"=="" goto parse_done
+if /I "%~1"=="--dev" goto arg_dev
+if /I "%~1"=="--v" goto arg_version
+if /I "%~1"=="--version" goto arg_version
+shift
+goto parse_args
+
+:arg_dev
+set "DEV_MODE=1"
+shift
+goto parse_args
+
+:arg_version
+if "%~2"=="" goto err_missing_version
+set "TARGET_VERSION=%~2"
+shift
+shift
+goto parse_args
+
+:err_missing_version
+echo FEHLER: Nach --v muss eine Versionsnummer angegeben werden, z.B.: install_windows.bat --v 1.3.1
+pause
+exit /b 1
+
+:parse_done
+
 set "LOGFILE=%~dp0install.log"
 echo ========================================= > "%LOGFILE%"
 echo  Alarm Durchsage Server - Installationslog >> "%LOGFILE%"
 echo  Datum: %date% %time% >> "%LOGFILE%"
-echo  Branch: %TARGET_BRANCH% >> "%LOGFILE%"
+if not "%TARGET_VERSION%"=="" echo  Ziel-Version: %TARGET_VERSION% >> "%LOGFILE%"
+if "%TARGET_VERSION%"=="" if "%DEV_MODE%"=="1" echo  Branch: dev >> "%LOGFILE%"
+if "%TARGET_VERSION%"=="" if "%DEV_MODE%"=="0" echo  Modus: Neuestes Release >> "%LOGFILE%"
 echo ========================================= >> "%LOGFILE%"
 
 echo =========================================
 echo  Alarm Durchsage Server - Windows Installation
-if /I "%TARGET_BRANCH%"=="dev" echo  Branch: dev
+if not "%TARGET_VERSION%"=="" echo  Ziel-Version: %TARGET_VERSION%
+if "%TARGET_VERSION%"=="" if "%DEV_MODE%"=="1" echo  Branch: dev
+if "%TARGET_VERSION%"=="" if "%DEV_MODE%"=="0" echo  Modus: Neuestes Release
 echo =========================================
 echo.
 echo Installationsprotokoll wird gespeichert unter:
@@ -87,63 +117,143 @@ echo.
 echo [2/5] Lade Projekt herunter...
 echo [2/5] Lade Projekt herunter... >> "%LOGFILE%"
 set "INSTALL_DIR=%USERPROFILE%\alarm_durchsage"
-if not exist "%INSTALL_DIR%" (
-    git --version >nul 2>&1
-    if !ERRORLEVEL! NEQ 0 (
-        echo Winget konnte Git nicht installieren. Installiere Git als Notloesung direkt...
-        echo Lade Git Installer herunter... >> "%LOGFILE%"
-        powershell -Command "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; $ProgressPreference = 'SilentlyContinue'; Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/git-for-windows/git/releases/download/v2.46.0.windows.1/Git-2.46.0-64-bit.exe' -OutFile 'git_installer.exe'" >> "%LOGFILE%" 2>&1
-        if exist git_installer.exe (
-            echo Installiere Git im Hintergrund...
-            start /wait git_installer.exe /VERYSILENT /NORESTART /NOCANCEL /SP- /CLOSEAPPLICATIONS /RESTARTAPPLICATIONS
-            del git_installer.exe
-            set "PATH=%PATH%;C:\Program Files\Git\cmd"
-        )
-    )
 
-    git --version >nul 2>&1
-    if !ERRORLEVEL! EQU 0 (
-        echo Git gefunden, klone Repository - Branch: %TARGET_BRANCH%... >> "%LOGFILE%"
-        git clone -b %TARGET_BRANCH% https://github.com/Jupiter79/alarm_durchsage.git "%INSTALL_DIR%" >> "%LOGFILE%" 2>&1
-    ) else (
-        echo FEHLER: Git wurde auf diesem System nicht gefunden! >> "%LOGFILE%"
-        echo =========================================================
-        echo FEHLER: Git ist nicht installiert oder nicht verfuegbar!
-        echo.
-        echo Da Winget auf diesem System fehlt oder fehlschlug,
-        echo konnte Git nicht automatisch installiert werden.
-        echo Git ist jedoch zwingend erforderlich, damit das Projekt
-        echo heruntergeladen und spaeter aktualisiert werden kann.
-        echo.
-        echo Bitte lade Git manuell herunter und installiere es:
-        echo https://git-scm.com/download/win
-        echo =========================================================
-        pause
-        exit /b 1
-    )
-    
-    if not exist "%INSTALL_DIR%" (
-        echo FEHLER: Das Projekt konnte nicht heruntergeladen werden.
-        echo Bitte ueberpruefe deine Internetverbindung.
-        pause
-        exit /b 1
-    )
-) else (
-    echo Verzeichnis existiert bereits. Hole neueste Updates...
-    echo Verzeichnis existiert bereits. Hole neueste Updates... >> "%LOGFILE%"
-    cd /d "%INSTALL_DIR%"
-    git --version >nul 2>&1
-    if !ERRORLEVEL! EQU 0 (
-        git fetch origin %TARGET_BRANCH% >> "%LOGFILE%" 2>&1
-        git checkout %TARGET_BRANCH% >> "%LOGFILE%" 2>&1 || git checkout -b %TARGET_BRANCH% origin/%TARGET_BRANCH% >> "%LOGFILE%" 2>&1
-        git pull origin %TARGET_BRANCH% >> "%LOGFILE%" 2>&1
-    ) else (
-        echo Git nicht verfuegbar, Update uebersprungen. >> "%LOGFILE%"
-    )
+git --version >nul 2>&1
+if %ERRORLEVEL% NEQ 0 goto install_git_fallback
+goto git_ready
+
+:install_git_fallback
+if exist "%INSTALL_DIR%" goto git_missing_existing
+echo Winget konnte Git nicht installieren. Installiere Git als Notloesung direkt...
+echo Lade Git Installer herunter... >> "%LOGFILE%"
+powershell -Command "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; $ProgressPreference = 'SilentlyContinue'; Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/git-for-windows/git/releases/download/v2.46.0.windows.1/Git-2.46.0-64-bit.exe' -OutFile 'git_installer.exe'" >> "%LOGFILE%" 2>&1
+if exist git_installer.exe (
+    echo Installiere Git im Hintergrund...
+    start /wait git_installer.exe /VERYSILENT /NORESTART /NOCANCEL /SP- /CLOSEAPPLICATIONS /RESTARTAPPLICATIONS
+    del git_installer.exe
+    set "PATH=%PATH%;C:\Program Files\Git\cmd"
 )
+git --version >nul 2>&1
+if %ERRORLEVEL% EQU 0 goto git_ready
+echo FEHLER: Git wurde auf diesem System nicht gefunden! >> "%LOGFILE%"
+echo =========================================================
+echo FEHLER: Git ist nicht installiert oder nicht verfuegbar!
+echo.
+echo Da Winget auf diesem System fehlt oder fehlschlug,
+echo konnte Git nicht automatisch installiert werden.
+echo Git ist jedoch zwingend erforderlich, damit das Projekt
+echo heruntergeladen und spaeter aktualisiert werden kann.
+echo.
+echo Bitte lade Git manuell herunter und installiere es:
+echo https://git-scm.com/download/win
+echo =========================================================
+pause
+exit /b 1
 
+:git_missing_existing
+echo Git nicht verfuegbar, Update uebersprungen. >> "%LOGFILE%"
+cd /d "%INSTALL_DIR%"
+goto after_checkout
+
+:git_ready
+if exist "%INSTALL_DIR%" goto repo_exists
+echo Git gefunden, klone Repository... >> "%LOGFILE%"
+git clone https://github.com/Jupiter79/alarm_durchsage.git "%INSTALL_DIR%" >> "%LOGFILE%" 2>&1
+if not exist "%INSTALL_DIR%" (
+    echo FEHLER: Das Projekt konnte nicht heruntergeladen werden.
+    echo Bitte ueberpruefe deine Internetverbindung.
+    pause
+    exit /b 1
+)
+goto repo_enter
+
+:repo_exists
+echo Verzeichnis existiert bereits. Hole neueste Updates...
+echo Verzeichnis existiert bereits. Hole neueste Updates... >> "%LOGFILE%"
+
+:repo_enter
 cd /d "%INSTALL_DIR%"
 echo Wechsle in Verzeichnis: %INSTALL_DIR% >> "%LOGFILE%"
+
+:: Vorhandene config.json und log.json vor dem Checkout sichern
+set "CFG_BAK=%TEMP%\alarm_install_config.bak.json"
+set "LOG_BAK=%TEMP%\alarm_install_log.bak.json"
+if exist "%CFG_BAK%" del /f /q "%CFG_BAK%" >nul 2>&1
+if exist "%LOG_BAK%" del /f /q "%LOG_BAK%" >nul 2>&1
+if exist "%INSTALL_DIR%\config.json" copy /y "%INSTALL_DIR%\config.json" "%CFG_BAK%" >nul 2>&1
+if exist "%INSTALL_DIR%\log.json" copy /y "%INSTALL_DIR%\log.json" "%LOG_BAK%" >nul 2>&1
+
+git fetch --all --tags --force >> "%LOGFILE%" 2>&1
+
+if not "%TARGET_VERSION%"=="" goto checkout_specific_version
+if "%DEV_MODE%"=="1" goto checkout_dev_branch
+goto checkout_latest_release
+
+:checkout_specific_version
+set "RESOLVED_REF="
+git rev-parse --verify "refs/tags/%TARGET_VERSION%" >nul 2>&1
+if %ERRORLEVEL% EQU 0 set "RESOLVED_REF=%TARGET_VERSION%"
+if not "%RESOLVED_REF%"=="" goto do_checkout_version
+git rev-parse --verify "refs/tags/v%TARGET_VERSION%" >nul 2>&1
+if %ERRORLEVEL% EQU 0 set "RESOLVED_REF=v%TARGET_VERSION%"
+if not "%RESOLVED_REF%"=="" goto do_checkout_version
+git rev-parse --verify "%TARGET_VERSION%^{commit}" >nul 2>&1
+if %ERRORLEVEL% EQU 0 set "RESOLVED_REF=%TARGET_VERSION%"
+if not "%RESOLVED_REF%"=="" goto do_checkout_version
+git rev-parse --verify "origin/%TARGET_VERSION%^{commit}" >nul 2>&1
+if %ERRORLEVEL% EQU 0 set "RESOLVED_REF=origin/%TARGET_VERSION%"
+if not "%RESOLVED_REF%"=="" goto do_checkout_version
+goto err_version_not_found
+
+:err_version_not_found
+echo FEHLER: Version '%TARGET_VERSION%' wurde im Repository nicht gefunden!
+echo FEHLER: Version '%TARGET_VERSION%' nicht gefunden! >> "%LOGFILE%"
+echo Verfuegbare Releases:
+git tag --sort=-v:refname
+if exist "%CFG_BAK%" del /f /q "%CFG_BAK%" >nul 2>&1
+if exist "%LOG_BAK%" del /f /q "%LOG_BAK%" >nul 2>&1
+pause
+exit /b 1
+
+:do_checkout_version
+echo Installiere angegebene Version: %RESOLVED_REF%
+echo Installiere angegebene Version: %RESOLVED_REF% >> "%LOGFILE%"
+git reset --hard >> "%LOGFILE%" 2>&1
+git checkout "%RESOLVED_REF%" >> "%LOGFILE%" 2>&1
+goto restore_backups
+
+:checkout_dev_branch
+set "RESOLVED_REF=dev"
+echo Installiere Branch: dev
+echo Installiere Branch: dev >> "%LOGFILE%"
+git fetch origin dev >> "%LOGFILE%" 2>&1
+git reset --hard >> "%LOGFILE%" 2>&1
+git checkout dev >> "%LOGFILE%" 2>&1 || git checkout -b dev origin/dev >> "%LOGFILE%" 2>&1
+git reset --hard origin/dev >> "%LOGFILE%" 2>&1
+goto restore_backups
+
+:checkout_latest_release
+set "RESOLVED_REF="
+for /f "usebackq delims=" %%R in (`powershell -NoProfile -Command "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; try { (Invoke-RestMethod -Uri 'https://api.github.com/repos/Jupiter79/alarm_durchsage/releases/latest' -TimeoutSec 15).tag_name } catch { '' }"`) do set "RESOLVED_REF=%%R"
+if "%RESOLVED_REF%"=="" for /f "delims=" %%T in ('git tag --sort=-v:refname') do if "!RESOLVED_REF!"=="" set "RESOLVED_REF=%%T"
+if "%RESOLVED_REF%"=="" set "RESOLVED_REF=main"
+echo Installiere neuestes Release: %RESOLVED_REF%
+echo Installiere neuestes Release: %RESOLVED_REF% >> "%LOGFILE%"
+git reset --hard >> "%LOGFILE%" 2>&1
+git checkout "%RESOLVED_REF%" >> "%LOGFILE%" 2>&1
+goto restore_backups
+
+:restore_backups
+if exist "%CFG_BAK%" copy /y "%CFG_BAK%" "%INSTALL_DIR%\config.json" >nul 2>&1
+if exist "%CFG_BAK%" del /f /q "%CFG_BAK%" >nul 2>&1
+if not "%DEV_MODE%"=="1" if not "%RESOLVED_REF%"=="" if /I not "%RESOLVED_REF%"=="main" if exist "%INSTALL_DIR%\config.json" (
+    powershell -NoProfile -Command "try { $p = '%INSTALL_DIR%\config.json'; $c = Get-Content -Raw -Encoding UTF8 $p | ConvertFrom-Json; $c.version = '%RESOLVED_REF%'; $utf8NoBom = New-Object System.Text.UTF8Encoding $false; [System.IO.File]::WriteAllText($p, ($c | ConvertTo-Json -Depth 20), $utf8NoBom) } catch {}" >> "%LOGFILE%" 2>&1
+)
+if exist "%LOG_BAK%" copy /y "%LOG_BAK%" "%INSTALL_DIR%\log.json" >nul 2>&1
+if exist "%LOG_BAK%" del /f /q "%LOG_BAK%" >nul 2>&1
+
+:after_checkout
+cd /d "%INSTALL_DIR%"
 
 :: 3. Lokale (portable) Python-Umgebung einrichten
 echo.

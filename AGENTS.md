@@ -14,8 +14,10 @@ Diese Datei beschreibt alle verbindlichen Regeln, Konventionen und technischen V
   3. **Vor dem Erstellen des GitHub-Releases prüfen, ob ein altes Tag gleichen Namens existiert** (lokal & remote). Falls ja, altes Tag erst löschen (`git tag -d <tag>` und `git push origin :refs/tags/<tag>`), damit GitHub das Release nicht versehentlich an einen veralteten Commit hängt.
   4. Release auf `--target main` erstellen (`gh release create <tag> --target main ...`) und anschließend prüfen, dass `git rev-parse <tag>` exakt `git rev-parse origin/main` entspricht.
   5. Nach Hotfixes oder Releases `main` wieder in `dev` zurückmergen, damit beide Branches synchron bleiben.
-- **`dev`-Modus:**
-  - Beide Installer (`install_linux.sh` und `install_windows.bat`) unterstützen `--dev` und installieren/aktualisieren dann vom Branch `dev`.
+- **Installer & Release-Modus:**
+  - Beide Installer (`install_linux.sh` und `install_windows.bat`) laden standardmäßig immer das **neueste GitHub-Release** (mit Fallback auf den neuesten Git-Tag) statt einfach `main` zu klonen/ziehen.
+  - Beide Installer unterstützen `--v <version>` (z. B. `--v 1.3.1` oder `--v v1.3.1`), um gezielt eine bestimmte Release-Version zu installieren.
+  - Beide Installer unterstützen `--dev` und installieren/aktualisieren dann vom Branch `dev`.
   - Auf `dev` prüft der Updater (`/api/update_check` und `/api/update_run`) **commit-basiert** gegen `origin/dev` (nicht gegen `/releases/latest`) und setzt `version` auf `dev-<kurzer_sha>`.
   - Im Web-Interface erhält der Header auf `dev` einen **orangenen Hintergrund** (`.navbar.navbar-dev`).
 
@@ -54,8 +56,8 @@ Was ist neu / geändert in vX.Y.Z:
 Jede Änderung (Installer, Uninstaller, Updater, Audio, Pfade, UI) muss auf **allen 3 offiziellen Installationsarten** zuverlässig funktionieren (plus nativem Linux als Fallback):
 
 1. **Fertiges DietPi OS Image (64-bit, Raspberry Pi):** `install_files/Automation_Custom_Script.sh` ruft `install_linux.sh --install-networkmanager` auf (Docker + `alarm-network-fix.service` + NetworkManager).
-2. **Manuelle Installation auf Linux / Raspberry Pi (Docker / Podman):** `install_linux.sh` (inkl. `--dev` und `--install-networkmanager`).
-3. **Manuelle Installation auf Windows (portable Python 3.11 Embeddable):** `install_windows.bat` (inkl. `--dev`, Autostart- und Startmenü-Verknüpfung `Alarmdurchsage Server.lnk`, System-Tray via `pystray`/`Pillow`).
+2. **Manuelle Installation auf Linux / Raspberry Pi (Docker / Podman):** `install_linux.sh` (inkl. `--v <version>`, `--dev` und `--install-networkmanager`; Standard: neuestes Release).
+3. **Manuelle Installation auf Windows (portable Python 3.11 Embeddable):** `install_windows.bat` (inkl. `--v <version>` und `--dev`; Standard: neuestes Release, Autostart- und Startmenü-Verknüpfung `Alarmdurchsage Server.lnk`, System-Tray via `pystray`/`Pillow`).
 
 ---
 
