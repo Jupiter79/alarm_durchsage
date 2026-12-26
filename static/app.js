@@ -129,7 +129,13 @@ document.addEventListener('DOMContentLoaded', () => {
     document.getElementById('form-announce').addEventListener('submit', async (e) => {
         e.preventDefault();
         const gong = parseInt(document.getElementById('announce-gong').value);
-        const isAlarm = [1, 2, 3].includes(gong);
+        let isAlarm = false;
+        if (currentConfig && currentConfig.gongs) {
+            const gongInfo = currentConfig.gongs.find(g => g.id === gong);
+            isAlarm = Boolean(gongInfo && gongInfo.is_alarm);
+        } else {
+            isAlarm = [1, 2].includes(gong);
+        }
 
         let body = { gong: gong };
 
@@ -614,7 +620,7 @@ async function clearQueue() {
 
 function previewGongId(id) {
     const audio = document.getElementById('audio-preview');
-    audio.src = `/api/gongs/${id}/audio`;
+    audio.src = `/api/gongs/${id}/audio?t=${Date.now()}`;
     audio.play().catch(e => alert("Gong-Datei nicht gefunden oder Fehler beim Abspielen."));
 }
 
@@ -1318,39 +1324,89 @@ function renderLogs(logs) {
 }
 
 // --- Gongs Management ---
+window.currentGongs = [];
+let draggedGongId = null;
+
+function _escapeHtml(str) {
+    return String(str ?? '').replace(/[&<>"']/g, ch => ({
+        '&': '&amp;',
+        '<': '&lt;',
+        '>': '&gt;',
+        '"': '&quot;',
+        "'": '&#39;'
+    }[ch]));
+}
+
 async function loadGongs() {
     try {
-        const res = await fetch('/api/gongs');
+        const res = await fetch('/api/gongs', { cache: 'no-store' });
         if (res.ok) {
             const gongs = await res.json();
+            window.currentGongs = gongs;
+            if (currentConfig) {
+                currentConfig.gongs = gongs;
+                populateGongsSelect();
+                if (typeof updateFormFields === 'function') updateFormFields();
+            }
+
+            const hintEl = document.getElementById('gongs-admin-hint');
+            if (hintEl) {
+                hintEl.style.display = window.currentRole === 'admin' ? 'block' : 'none';
+            }
+
             const tbody = document.querySelector('#gongs-table tbody');
             tbody.innerHTML = '';
-            gongs.forEach(g => {
+            const isAdmin = window.currentRole === 'admin';
+
+            gongs.forEach((g, idx) => {
+                const isProtected = (g.id === 1 || g.id === 2);
                 const isAlarmText = g.is_alarm ? '<span class="badge bg-danger">Alarm</span>' : '<span class="badge bg-secondary">Durchsage</span>';
+                const stdBadge = isProtected ? ' <span class="badge bg-light text-dark border ms-1" style="font-size: 0.7rem;">Standard</span>' : '';
 
-                let adminActions = '';
-                if (window.currentRole === 'admin') {
-                    let deleteBtn = `<button class="btn btn-sm btn-outline-danger" onclick="deleteGong(${g.id})" title="Löschen"><i class="fa-solid fa-trash"></i></button>`;
-                    if (g.id === 1 || g.id === 2) {
-                        deleteBtn = `<button class="btn btn-sm btn-outline-secondary" disabled title="Standard-Gong (geschützt)"><i class="fa-solid fa-lock"></i></button>`;
+                let orderCell = `<span class="fw-semibold">${idx + 1}</span>`;
+                if (isAdmin) {
+                    if (isProtected) {
+                        orderCell = `<span class="fw-semibold">${idx + 1}</span> <i class="fa-solid fa-lock text-muted ms-1" title="Feste Position"></i>`;
+                    } else {
+                        orderCell = `
+                            <div class="d-flex align-items-center gap-2">
+                                <span class="text-muted" style="cursor: grab;" title="Zum Umsortieren ziehen"><i class="fa-solid fa-grip-vertical"></i></span>
+                                <span class="fw-semibold">${idx + 1}</span>
+                            </div>
+                        `;
                     }
-
-                    let replaceInput = `<input type="file" id="replace-file-${g.id}" style="display:none" accept=".mp3" onchange="replaceGong(${g.id}, this)">
-                                        <button class="btn btn-sm btn-outline-warning" onclick="document.getElementById('replace-file-${g.id}').click()" title="Gong ersetzen"><i class="fa-solid fa-upload"></i></button>`;
-                    let resetBtn = '';
-                    if (g.id === 1 || g.id === 2) {
-                        resetBtn = `<button class="btn btn-sm btn-outline-info" onclick="resetGong(${g.id})" title="Auf Standard zurücksetzen"><i class="fa-solid fa-rotate-left"></i></button>`;
-                    }
-                    adminActions = replaceInput + ' ' + resetBtn + ' ' + deleteBtn;
                 }
 
+                let adminActions = '';
+                if (isAdmin) {
+                    let editBtn = '';
+                    let resetBtn = '';
+                    let deleteBtn = '';
+
+                    if (isProtected) {
+                        resetBtn = `<button type="button" class="btn btn-sm btn-outline-info" onclick="resetGong(${g.id})" title="Auf Standard zurücksetzen"><i class="fa-solid fa-rotate-left"></i></button>`;
+                        deleteBtn = `<button type="button" class="btn btn-sm btn-outline-secondary" disabled title="Standard-Gong (geschützt)"><i class="fa-solid fa-lock"></i></button>`;
+                    } else {
+                        editBtn = `<button type="button" class="btn btn-sm btn-outline-secondary" onclick="openEditGongModal(${g.id})" title="Bearbeiten (Name, Kategorie, Audio)"><i class="fa-solid fa-pen"></i></button>`;
+                        deleteBtn = `<button type="button" class="btn btn-sm btn-outline-danger" onclick="deleteGong(${g.id})" title="Löschen"><i class="fa-solid fa-trash"></i></button>`;
+                    }
+
+                    const replaceInput = `<input type="file" id="replace-file-${g.id}" style="display:none" accept=".mp3" onchange="replaceGong(${g.id}, this)">
+                                          <button type="button" class="btn btn-sm btn-outline-warning" onclick="document.getElementById('replace-file-${g.id}').click()" title="Audio-Datei ersetzen"><i class="fa-solid fa-upload"></i></button>`;
+                    adminActions = [editBtn, replaceInput, resetBtn, deleteBtn].filter(Boolean).join(' ');
+                }
+
+                const dragAttrs = (isAdmin && !isProtected)
+                    ? `draggable="true" data-gong-id="${g.id}" ondragstart="onGongDragStart(event, ${g.id})" ondragover="onGongDragOver(event)" ondragleave="onGongDragLeave(event)" ondrop="onGongDrop(event, ${g.id})" ondragend="onGongDragEnd(event)"`
+                    : `data-gong-id="${g.id}"`;
+
                 tbody.innerHTML += `
-                    <tr>
-                        <td>${g.id}</td>
-                        <td>${g.name}</td>
+                    <tr ${dragAttrs}>
+                        <td>${orderCell}</td>
+                        <td>${_escapeHtml(g.name)}${stdBadge}</td>
                         <td>${isAlarmText}</td>
-                        <td>
-                            <button class="btn btn-sm btn-outline-primary" onclick="previewGongId(${g.id})" title="Vorhören"><i class="fa-solid fa-play"></i></button>
+                        <td class="text-nowrap">
+                            <button type="button" class="btn btn-sm btn-outline-primary" onclick="previewGongId(${g.id})" title="Vorhören"><i class="fa-solid fa-play"></i></button>
                             ${adminActions}
                         </td>
                     </tr>
@@ -1359,6 +1415,135 @@ async function loadGongs() {
         }
     } catch (e) {
         alert("Fehler beim Laden der Gongs");
+    }
+}
+
+function openEditGongModal(id) {
+    if (id === 1 || id === 2) return;
+    const gong = (window.currentGongs || []).find(g => g.id === id);
+    if (!gong) return;
+
+    document.getElementById('edit-gong-id').value = String(gong.id);
+    document.getElementById('edit-gong-name').value = gong.name || '';
+    document.getElementById('edit-gong-alarm').value = gong.is_alarm ? 'true' : 'false';
+    const fileInput = document.getElementById('edit-gong-file');
+    if (fileInput) fileInput.value = '';
+
+    const modalEl = document.getElementById('editGongModal');
+    const modal = bootstrap.Modal.getOrCreateInstance(modalEl);
+    modal.show();
+}
+
+async function saveGongEdit(event) {
+    event.preventDefault();
+    const id = parseInt(document.getElementById('edit-gong-id').value);
+    const name = document.getElementById('edit-gong-name').value.trim();
+    const isAlarm = document.getElementById('edit-gong-alarm').value === 'true';
+    const fileInput = document.getElementById('edit-gong-file');
+    const saveBtn = document.getElementById('btn-save-edit-gong');
+
+    if (!name) {
+        alert("Bitte einen Gong-Namen eingeben.");
+        return;
+    }
+
+    saveBtn.disabled = true;
+    try {
+        const res = await fetch(`/api/gongs/${id}`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name: name, is_alarm: isAlarm })
+        });
+        if (!res.ok) {
+            const err = await res.json().catch(() => ({}));
+            alert("Fehler beim Speichern: " + (err.detail || "Unbekannt"));
+            return;
+        }
+
+        if (fileInput && fileInput.files.length > 0) {
+            const formData = new FormData();
+            formData.append('file', fileInput.files[0]);
+            const upRes = await fetch(`/api/gongs/${id}/audio`, { method: 'POST', body: formData });
+            if (!upRes.ok) {
+                const err = await upRes.json().catch(() => ({}));
+                alert("Name/Kategorie gespeichert, aber Audio-Upload fehlgeschlagen: " + (err.detail || "Unbekannt"));
+            }
+        }
+
+        const modalEl = document.getElementById('editGongModal');
+        const modal = bootstrap.Modal.getInstance(modalEl);
+        if (modal) modal.hide();
+
+        await loadGongs();
+    } catch (e) {
+        alert("Netzwerkfehler beim Speichern.");
+    } finally {
+        saveBtn.disabled = false;
+    }
+}
+
+function onGongDragStart(event, id) {
+    if (id === 1 || id === 2) {
+        event.preventDefault();
+        return;
+    }
+    draggedGongId = id;
+    event.dataTransfer.effectAllowed = 'move';
+    event.dataTransfer.setData('text/plain', String(id));
+    event.currentTarget.classList.add('opacity-50');
+}
+
+function onGongDragOver(event) {
+    if (draggedGongId === null) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'move';
+    event.currentTarget.classList.add('table-active');
+}
+
+function onGongDragLeave(event) {
+    event.currentTarget.classList.remove('table-active');
+}
+
+async function onGongDrop(event, targetId) {
+    event.preventDefault();
+    event.currentTarget.classList.remove('table-active');
+    const sourceId = draggedGongId;
+    draggedGongId = null;
+    if (sourceId === null || sourceId === targetId || targetId === 1 || targetId === 2) return;
+
+    const gongs = [...(window.currentGongs || [])];
+    const fixed = gongs.filter(g => g.id === 1 || g.id === 2);
+    const others = gongs.filter(g => g.id !== 1 && g.id !== 2);
+    const fromIdx = others.findIndex(g => g.id === sourceId);
+    const toIdx = others.findIndex(g => g.id === targetId);
+    if (fromIdx === -1 || toIdx === -1) return;
+
+    const [moved] = others.splice(fromIdx, 1);
+    others.splice(toIdx, 0, moved);
+    await saveGongOrder([...fixed, ...others].map(g => g.id));
+}
+
+function onGongDragEnd(event) {
+    draggedGongId = null;
+    event.currentTarget.classList.remove('opacity-50');
+    document.querySelectorAll('#gongs-table tbody tr').forEach(tr => tr.classList.remove('table-active'));
+}
+
+async function saveGongOrder(orderIds) {
+    try {
+        const res = await fetch('/api/gongs/reorder', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ order: orderIds })
+        });
+        if (res.ok) {
+            await loadGongs();
+        } else {
+            const err = await res.json().catch(() => ({}));
+            alert("Fehler beim Umsortieren: " + (err.detail || "Unbekannt"));
+        }
+    } catch (e) {
+        alert("Netzwerkfehler beim Umsortieren.");
     }
 }
 

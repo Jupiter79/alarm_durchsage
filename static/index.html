@@ -485,18 +485,18 @@
             <!-- Gongs Tab -->
             <div id="tab-gongs" class="tab-content" style="display:none;">
                 <div class="glass-card mb-4">
-                    <div class="d-flex justify-content-between align-items-center mb-3">
-                        <h3>Verfügbare Gongs</h3>
-                        <button class="btn btn-outline-secondary btn-sm" onclick="loadGongs()">Aktualisieren</button>
-                    </div>
+                    <h3 class="mb-2">Verfügbare Gongs</h3>
+                    <p class="text-muted small mb-3" id="gongs-admin-hint">
+                        <strong>Einsatz</strong> und <strong>Folgeeinsatz</strong> sind als Standard-Gongs fest auf Platz 1 und 2 geschützt (ihre Audio-Datei kann jedoch ersetzt oder zurückgesetzt werden). Alle weiteren Gongs kannst du frei umbenennen, in der Kategorie wechseln, per Ziehen umsortieren und löschen.
+                    </p>
                     <div class="table-responsive">
-                        <table class="table table-hover" id="gongs-table">
+                        <table class="table table-hover align-middle" id="gongs-table">
                             <thead>
                                 <tr>
-                                    <th>ID</th>
+                                    <th style="width: 120px;">Reihenfolge</th>
                                     <th>Name</th>
                                     <th>Kategorie</th>
-                                    <th>Aktionen</th>
+                                    <th style="width: 220px;">Aktionen</th>
                                 </tr>
                             </thead>
                             <tbody>
@@ -510,23 +510,29 @@
                     <h4 class="mb-3">Neuen Gong hinzufügen</h4>
                     <form id="form-upload-gong">
                         <div class="row g-3">
-                            <div class="col-md-5">
-                                <label class="form-label">Name</label>
+                            <div class="col-md-4">
+                                <label class="form-label" for="new-gong-name">Name</label>
                                 <input type="text" class="form-control" id="new-gong-name" required
                                     placeholder="z.B. Probealarm">
                             </div>
-                            <div class="col-md-3">
-                                <label class="form-label">Kategorie</label>
+                            <div class="col-md-4">
+                                <label class="form-label" for="new-gong-alarm">Kategorie</label>
                                 <select class="form-select" id="new-gong-alarm">
                                     <option value="false" selected>Durchsage</option>
                                     <option value="true">Einsatz / Alarm</option>
                                 </select>
                             </div>
                             <div class="col-md-4">
-                                <label class="form-label">Audio-Datei (MP3)</label>
+                                <label class="form-label" for="new-gong-file">Audio-Datei (MP3)</label>
                                 <input class="form-control" type="file" id="new-gong-file" accept=".mp3" required>
                             </div>
-                            <div class="col-12 text-end mt-3">
+                            <div class="col-12">
+                                <div class="alert alert-light border small py-2 px-3 mb-0">
+                                    <span class="me-3"><strong><span class="badge bg-secondary">Durchsage</span>:</strong> Im Dashboard erscheint nur ein einfaches Freitextfeld.</span>
+                                    <span><strong><span class="badge bg-danger">Einsatz / Alarm</span>:</strong> Im Dashboard müssen alle Einsatzfelder ausgefüllt werden (Stichwort, Schlagwort, Straße, Ort, Gemeinde, optional Zusatzinfo).</span>
+                                </div>
+                            </div>
+                            <div class="col-12 text-end">
                                 <button type="submit" class="btn btn-primary px-4"><i
                                         class="fa-solid fa-upload me-2"></i>Hochladen</button>
                             </div>
@@ -545,6 +551,44 @@
                     Garantie. Für Schäden oder verpasste Alarmierungen wird keine Haftung übernommen.</p>
             </div>
         </footer>
+    </div>
+
+    <!-- Edit Gong Modal -->
+    <div class="modal fade" id="editGongModal" tabindex="-1" aria-hidden="true">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content">
+                <form id="form-edit-gong" onsubmit="saveGongEdit(event)">
+                    <div class="modal-header">
+                        <h5 class="modal-title"><i class="fa-solid fa-pen me-2"></i>Gong bearbeiten</h5>
+                        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Schließen"></button>
+                    </div>
+                    <div class="modal-body">
+                        <input type="hidden" id="edit-gong-id">
+                        <div class="mb-3">
+                            <label class="form-label" for="edit-gong-name">Name</label>
+                            <input type="text" class="form-control" id="edit-gong-name" required maxlength="80">
+                        </div>
+                        <div class="mb-3">
+                            <label class="form-label" for="edit-gong-alarm">Kategorie</label>
+                            <select class="form-select" id="edit-gong-alarm">
+                                <option value="false">Durchsage</option>
+                                <option value="true">Einsatz / Alarm</option>
+                            </select>
+                            <div class="form-text">Durchsage: im Dashboard erscheint nur ein Freitextfeld. Einsatz / Alarm: im Dashboard müssen alle Einsatzfelder (Stichwort, Schlagwort, Straße, Ort, Gemeinde, Zusatzinfo) ausgefüllt werden.</div>
+                        </div>
+                        <div class="mb-0">
+                            <label class="form-label" for="edit-gong-file">Neue Audio-Datei (MP3, optional)</label>
+                            <input class="form-control" type="file" id="edit-gong-file" accept=".mp3">
+                            <div class="form-text">Leer lassen, um die bisherige Audio-Datei beizubehalten.</div>
+                        </div>
+                    </div>
+                    <div class="modal-footer">
+                        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Abbrechen</button>
+                        <button type="submit" class="btn btn-primary" id="btn-save-edit-gong"><i class="fa-solid fa-save me-2"></i>Speichern</button>
+                    </div>
+                </form>
+            </div>
+        </div>
     </div>
 
     <!-- Audio Player for Preview -->

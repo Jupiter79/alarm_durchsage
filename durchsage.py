@@ -2998,15 +2998,44 @@ def api_system_status():
     }
 
 
+def _normalize_gongs_order(gongs: list) -> list:
+    if not isinstance(gongs, list):
+        gongs = []
+    by_id = {}
+    others = []
+    for g in gongs:
+        if not isinstance(g, dict) or "id" not in g:
+            continue
+        gid = int(g["id"])
+        if gid in (1, 2):
+            by_id[gid] = dict(g)
+        else:
+            others.append(dict(g))
+
+    g1 = by_id.get(1, {"id": 1, "name": "Einsatz", "is_alarm": True})
+    g1["id"] = 1
+    g1["name"] = "Einsatz"
+    g1["is_alarm"] = True
+
+    g2 = by_id.get(2, {"id": 2, "name": "Folgeeinsatz", "is_alarm": True})
+    g2["id"] = 2
+    g2["name"] = "Folgeeinsatz"
+    g2["is_alarm"] = True
+
+    return [g1, g2] + others
+
+class GongReorderRequest(BaseModel):
+    order: list[int]
+
 @app.get("/api/gongs", dependencies=[Depends(verify_session)])
 def api_get_gongs():
     cfg_live = load_config()
-    return cfg_live.get("gongs", [])
+    return _normalize_gongs_order(cfg_live.get("gongs", []))
 
 @app.post("/api/gongs", dependencies=[Depends(verify_admin_session)])
 def api_add_gong(name: str = Form(...), is_alarm: bool = Form(...), file: UploadFile = File(...)):
     cfg_live = load_config()
-    gongs = cfg_live.get("gongs", [])
+    gongs = _normalize_gongs_order(cfg_live.get("gongs", []))
     
     # Finde naechste verfuegbare ID
     max_id = 0
@@ -3021,21 +3050,61 @@ def api_add_gong(name: str = Form(...), is_alarm: bool = Form(...), file: Upload
     with open(file_path, "wb") as buffer:
         shutil.copyfileobj(file.file, buffer)
         
-    gongs.append({"id": new_id, "name": name, "is_alarm": is_alarm})
-    cfg_live["gongs"] = gongs
+    gongs.append({"id": new_id, "name": name.strip() or f"Gong {new_id}", "is_alarm": bool(is_alarm)})
+    cfg_live["gongs"] = _normalize_gongs_order(gongs)
     save_config(cfg_live)
     return {"status": "ok", "id": new_id}
 
+@app.post("/api/gongs/reorder", dependencies=[Depends(verify_admin_session)])
+def api_reorder_gongs(req: GongReorderRequest):
+    cfg_live = load_config()
+    gongs = _normalize_gongs_order(cfg_live.get("gongs", []))
+    fixed = [gongs[0], gongs[1]]
+    others_by_id = {int(g["id"]): g for g in gongs[2:]}
+
+    new_others = []
+    seen = set()
+    for raw_id in req.order:
+        try:
+            gid = int(raw_id)
+        except (TypeError, ValueError):
+            continue
+        if gid in (1, 2) or gid in seen:
+            continue
+        if gid in others_by_id:
+            new_others.append(others_by_id[gid])
+            seen.add(gid)
+
+    for g in gongs[2:]:
+        gid = int(g["id"])
+        if gid not in seen:
+            new_others.append(g)
+
+    reordered = fixed + new_others
+    cfg_live["gongs"] = reordered
+    save_config(cfg_live)
+    return {"status": "ok", "gongs": reordered}
+
 @app.put("/api/gongs/{gong_id}", dependencies=[Depends(verify_admin_session)])
 def api_update_gong(gong_id: int, data: dict = Body(...)):
+    if gong_id in (1, 2):
+        raise HTTPException(
+            status_code=400,
+            detail="Einsatz- und Folgeeinsatz-Gong (1 und 2) dürfen weder umbenannt noch in der Kategorie geändert werden."
+        )
     cfg_live = load_config()
-    gongs = cfg_live.get("gongs", [])
+    gongs = _normalize_gongs_order(cfg_live.get("gongs", []))
     for g in gongs:
         if g["id"] == gong_id:
-            g["name"] = data.get("name", g["name"])
-            g["is_alarm"] = data.get("is_alarm", g["is_alarm"])
+            new_name = str(data.get("name", g["name"])).strip()
+            if not new_name:
+                raise HTTPException(status_code=400, detail="Der Gong-Name darf nicht leer sein.")
+            g["name"] = new_name
+            if "is_alarm" in data:
+                g["is_alarm"] = bool(data.get("is_alarm"))
+            cfg_live["gongs"] = _normalize_gongs_order(gongs)
             save_config(cfg_live)
-            return {"status": "ok"}
+            return {"status": "ok", "gong": g}
     raise HTTPException(status_code=404, detail="Gong nicht gefunden")
 
 @app.delete("/api/gongs/{gong_id}", dependencies=[Depends(verify_admin_session)])
@@ -3092,7 +3161,11 @@ def api_reset_gong(gong_id: int):
 def api_get_gong_audio(gong_id: int):
     filename = os.path.join("gongs", f"{gong_id}.mp3")
     if os.path.exists(filename):
-        return FileResponse(filename, media_type="audio/mpeg")
+        return FileResponse(
+            filename,
+            media_type="audio/mpeg",
+            headers={"Cache-Control": "no-store, no-cache, must-revalidate", "Pragma": "no-cache"},
+        )
     raise HTTPException(status_code=404, detail="Gong nicht gefunden")
 
 # =============================================================================
