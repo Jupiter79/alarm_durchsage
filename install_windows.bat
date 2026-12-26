@@ -1,11 +1,20 @@
 @echo off
 setlocal enabledelayedexpansion
 
+set "TARGET_BRANCH=main"
+for %%A in (%*) do (
+    if /I "%%~A"=="--dev" set "TARGET_BRANCH=dev"
+)
+
 :: --- Administratorrechte anfordern ---
 net session >nul 2>&1
 if %errorLevel% NEQ 0 (
     echo Fordere Administratorrechte an... Bitte Bestaetigen.
-    powershell -Command "Start-Process -FilePath '%~f0' -Verb RunAs"
+    if "%*"=="" (
+        powershell -Command "Start-Process -FilePath '%~f0' -Verb RunAs"
+    ) else (
+        powershell -Command "Start-Process -FilePath '%~f0' -ArgumentList '%*' -Verb RunAs"
+    )
     exit /b
 )
 :: -------------------------------------
@@ -14,10 +23,12 @@ set "LOGFILE=%~dp0install.log"
 echo ========================================= > "%LOGFILE%"
 echo  Alarm Durchsage Server - Installationslog >> "%LOGFILE%"
 echo  Datum: %date% %time% >> "%LOGFILE%"
+echo  Branch: %TARGET_BRANCH% >> "%LOGFILE%"
 echo ========================================= >> "%LOGFILE%"
 
 echo =========================================
 echo  Alarm Durchsage Server - Windows Installation
+if /I "%TARGET_BRANCH%"=="dev" echo  Branch: dev
 echo =========================================
 echo.
 echo Installationsprotokoll wird gespeichert unter:
@@ -92,8 +103,8 @@ if not exist "%INSTALL_DIR%" (
 
     git --version >nul 2>&1
     if !ERRORLEVEL! EQU 0 (
-        echo Git gefunden, klone Repository... >> "%LOGFILE%"
-        git clone https://github.com/Jupiter79/alarm_durchsage.git "%INSTALL_DIR%" >> "%LOGFILE%" 2>&1
+        echo Git gefunden, klone Repository - Branch: %TARGET_BRANCH%... >> "%LOGFILE%"
+        git clone -b %TARGET_BRANCH% https://github.com/Jupiter79/alarm_durchsage.git "%INSTALL_DIR%" >> "%LOGFILE%" 2>&1
     ) else (
         echo FEHLER: Git wurde auf diesem System nicht gefunden! >> "%LOGFILE%"
         echo =========================================================
@@ -123,7 +134,9 @@ if not exist "%INSTALL_DIR%" (
     cd /d "%INSTALL_DIR%"
     git --version >nul 2>&1
     if !ERRORLEVEL! EQU 0 (
-        git pull >> "%LOGFILE%" 2>&1
+        git fetch origin %TARGET_BRANCH% >> "%LOGFILE%" 2>&1
+        git checkout %TARGET_BRANCH% >> "%LOGFILE%" 2>&1 || git checkout -b %TARGET_BRANCH% origin/%TARGET_BRANCH% >> "%LOGFILE%" 2>&1
+        git pull origin %TARGET_BRANCH% >> "%LOGFILE%" 2>&1
     ) else (
         echo Git nicht verfuegbar, Update uebersprungen. >> "%LOGFILE%"
     )
@@ -175,6 +188,7 @@ echo.
 echo [5/5] Richte Autostart ein...
 echo [5/5] Richte Autostart ein... >> "%LOGFILE%"
 set "AUTOSTART_DIR=%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup"
+set "STARTMENU_DIR=%APPDATA%\Microsoft\Windows\Start Menu\Programs"
 set "START_BAT=%INSTALL_DIR%\start_alarm_durchsage.bat"
 
 :: Batch-Skript erstellen zum Starten
@@ -185,7 +199,7 @@ echo "%PYTHON_CMD%" durchsage.py
 ) > "%START_BAT%"
 echo Start-Skript erstellt unter: %START_BAT% >> "%LOGFILE%"
 
-:: Shortcut im Autostart-Ordner erstellen via PowerShell
+:: Shortcuts im Autostart-Ordner und Startmenue erstellen via PowerShell
 set "SHORTCUT_SCRIPT=%INSTALL_DIR%\create_shortcut.ps1"
 (
 echo $WshShell = New-Object -comObject WScript.Shell
@@ -195,11 +209,17 @@ echo $Shortcut.Arguments = '-WindowStyle Hidden -Command "Start-Process cmd -Arg
 echo $Shortcut.WorkingDirectory = "%INSTALL_DIR%"
 echo $Shortcut.Description = "Alarm Durchsage Server Autostart"
 echo $Shortcut.Save^(^)
+echo $MenuShortcut = $WshShell.CreateShortcut("%STARTMENU_DIR%\Alarmdurchsage Server.lnk"^)
+echo $MenuShortcut.TargetPath = "powershell.exe"
+echo $MenuShortcut.Arguments = '-WindowStyle Hidden -Command "Start-Process cmd -ArgumentList ''/c \"%START_BAT%\"'' -WindowStyle Hidden"'
+echo $MenuShortcut.WorkingDirectory = "%INSTALL_DIR%"
+echo $MenuShortcut.Description = "Alarmdurchsage Server starten"
+echo $MenuShortcut.Save^(^)
 ) > "%SHORTCUT_SCRIPT%"
 
 powershell -ExecutionPolicy Bypass -File "%SHORTCUT_SCRIPT%" >> "%LOGFILE%" 2>&1
 del "%SHORTCUT_SCRIPT%"
-echo Shortcut im Autostart erstellt. >> "%LOGFILE%"
+echo Shortcuts im Autostart und Startmenue erstellt. >> "%LOGFILE%"
 
 echo.
 echo =========================================

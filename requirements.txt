@@ -3,8 +3,10 @@ uvicorn
 pydantic
 requests
 python-socketio[client]
+edge-tts
 piper-tts
 pydub
+audioop-lts; python_version >= '3.13'
 pygame
 python-multipart
 pystray; sys_platform == 'win32'
