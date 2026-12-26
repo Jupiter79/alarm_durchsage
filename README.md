@@ -34,7 +34,7 @@ Zur laufenden Verbesserung des Systems und um zu erkennen, welche Versionen, Bet
 
 ## ℹ️ Worum geht es?
 
-Stell dir vor, der Peeper geht und es gibt einen Einsatz. Anstatt dass die ankommenden Kameraden erst auf einen kleinen Pager oder einen Einsatzmonitor an der Wand schauen müssen, um zu wissen, worum es überhaupt geht, übernimmt dieses System die Informationsweitergabe: **Es spricht zu euch!**
+Stell dir vor, der Piepser geht und es gibt einen Einsatz. Anstatt dass die ankommenden Kameraden erst auf einen kleinen Pager oder einen Einsatzmonitor an der Wand schauen müssen, um zu wissen, worum es überhaupt geht, übernimmt dieses System die Informationsweitergabe: **Es spricht zu euch!**
 
 Das Programm läuft als "unsichtbarer" Helfer im Hintergrund und lauscht vollautomatisch auf Alarme der Leitstelle (Leitstellenverbund Kärnten / LAWZ). Wenn ein echter Einsatz für deine Feuerwehr eingeht, passiert sofort Folgendes:
 
