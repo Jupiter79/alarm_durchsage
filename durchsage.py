@@ -1366,7 +1366,7 @@ def api_update_check(session_token: Optional[str] = Cookie(None)):
             remote_sha = ""
             commit_message = ""
             try:
-                resp = requests.get("https://api.github.com/repos/Jupiter79/alarm_durchsage/commits/dev", timeout=5)
+                resp = requests.get("https://api.github.com/repos/Jupiter79/alarm_durchsage/commits/dev", timeout=15)
                 if resp.status_code == 200:
                     c_data = resp.json()
                     remote_sha = str(c_data.get("sha", "") or "").strip()
@@ -1418,7 +1418,7 @@ def api_update_check(session_token: Optional[str] = Cookie(None)):
             return {"current": current_version, "latest": current_version, "update_available": False, "branch": "dev"}
 
     try:
-        resp = requests.get("https://api.github.com/repos/Jupiter79/alarm_durchsage/releases/latest", timeout=5)
+        resp = requests.get("https://api.github.com/repos/Jupiter79/alarm_durchsage/releases/latest", timeout=15)
         if resp.status_code == 200:
             r_data = resp.json()
             latest_version = r_data.get("tag_name", current_version)
@@ -1498,7 +1498,7 @@ def api_update_run(session_token: Optional[str] = Cookie(None)):
             else:
                 run_git(["fetch", "--tags", "--force"])
                 
-                resp = requests.get("https://api.github.com/repos/Jupiter79/alarm_durchsage/releases/latest", timeout=5)
+                resp = requests.get("https://api.github.com/repos/Jupiter79/alarm_durchsage/releases/latest", timeout=15)
                 latest_version = resp.json().get("tag_name")
                 
                 if latest_version:
@@ -1539,7 +1539,7 @@ def api_update_run(session_token: Optional[str] = Cookie(None)):
                 with open(gitignore_path, "a") as f:
                     f.write("\nlog.json\nsystem.log\n")
             
-            is_docker = os.path.exists("/.dockerenv")
+            is_docker = os.path.exists("/.dockerenv") or os.path.exists("/run/.containerenv")
             if is_docker:
                 logger.info("Docker Installation erkannt. Installiere Abhängigkeiten und baue Container neu...")
                 try:
