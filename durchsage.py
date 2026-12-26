@@ -1902,7 +1902,7 @@ def api_get_syslog():
 def api_reconnect():
     global connection_error_msg, last_disconnect_time
     if not has_fwei_credentials():
-        connection_error_msg = "Keine Zugangsdaten für feuerwehreinsatz.info hinterlegt. Bitte in der Konfiguration eintragen."
+        connection_error_msg = "Keine Zugangsdaten für feuerwehr.einsatz.or.at hinterlegt. Bitte in der Konfiguration eintragen."
         if sio.connected:
             try:
                 sio.disconnect()
@@ -1918,7 +1918,7 @@ def api_reconnect():
         reconnect_wakeup_event.set()
         return {"success": True}
     else:
-        connection_error_msg = "Login fehlgeschlagen. Bitte Zugangsdaten für feuerwehreinsatz.info in den Einstellungen prüfen!"
+        connection_error_msg = "Login fehlgeschlagen. Bitte Zugangsdaten für feuerwehr.einsatz.or.at in den Einstellungen prüfen!"
         if last_disconnect_time is None:
             last_disconnect_time = time.time()
         return {"success": False, "error": connection_error_msg}
@@ -2271,7 +2271,7 @@ def api_system_status():
         if connection_error_msg:
             crit_error = connection_error_msg
         elif last_disconnect_time is not None and (time.time() - last_disconnect_time) > 20:
-            crit_error = "Fehler: Keine Verbindung zu feuerwehreinsatz.info möglich (Timeout > 20s)."
+            crit_error = "Fehler: Keine Verbindung zu feuerwehr.einsatz.or.at möglich (Timeout > 20s)."
             
     network_disabled = os.environ.get("NETWORK_MANAGEMENT_DISABLED", "false").lower() == "true"
     cfg_live = load_config()
@@ -2518,7 +2518,7 @@ def start_socket_service():
                     sio.disconnect()
                 except Exception:
                     pass
-            connection_error_msg = "Keine Zugangsdaten für feuerwehreinsatz.info hinterlegt. Bitte in der Konfiguration eintragen."
+            connection_error_msg = "Keine Zugangsdaten für feuerwehr.einsatz.or.at hinterlegt. Bitte in der Konfiguration eintragen."
             if not logged_missing_creds:
                 logger.info("Keine FWEI-Zugangsdaten hinterlegt. Pausiere Verbindungsversuche bis Zugangsdaten gespeichert werden.")
                 logged_missing_creds = True
@@ -2549,7 +2549,7 @@ def start_socket_service():
                 retry_delay = min(retry_delay * 2, max_delay)
                 logger.info(f"Warte {retry_delay} Sekunden vor dem nächsten Verbindungsversuch...")
         else:
-            connection_error_msg = "Login fehlgeschlagen. Bitte Zugangsdaten für feuerwehreinsatz.info in den Einstellungen prüfen!"
+            connection_error_msg = "Login fehlgeschlagen. Bitte Zugangsdaten für feuerwehr.einsatz.or.at in den Einstellungen prüfen!"
             update_tray_status("red", "Login fehlgeschlagen")
             if last_disconnect_time is None:
                 last_disconnect_time = time.time()
