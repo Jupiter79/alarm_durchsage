@@ -133,35 +133,38 @@ if not "%UNINSTALL_AUTO%"=="1" (
     echo [3/4] Loesche Installationsverzeichnis...
 )
 
-if "%UNINSTALL_DELETE_DIR%"=="1" (
-    if "%SAFE_TO_DELETE%"=="1" (
-        attrib -r -h -s "%UNINSTALL_DIR%\*.*" /s /d >nul 2>&1
-        set "COUNT=0"
-        :retry_delete
-        if exist "%UNINSTALL_DIR%" (
-            set /a COUNT+=1
-            rmdir /s /q "%UNINSTALL_DIR%" >nul 2>&1
-            if exist "%UNINSTALL_DIR%" (
-                powershell -NoProfile -ExecutionPolicy Bypass -Command "Remove-Item -LiteralPath $env:UNINSTALL_DIR -Recurse -Force -ErrorAction SilentlyContinue" >nul 2>&1
-            )
-            if exist "%UNINSTALL_DIR%" (
-                if !COUNT! LSS 15 (
-                    ping 127.0.0.1 -n 2 >nul
-                    goto retry_delete
-                )
-            )
-        )
-    ) else (
-        if not "%UNINSTALL_AUTO%"=="1" (
-            echo HINWEIS: Verzeichnis "%UNINSTALL_DIR%" wurde aus Sicherheitsgruenden nicht geloescht
-            echo          ^(nicht gefunden oder keine Alarmdurchsage-Dateien enthalten^).
-        )
-    )
-) else (
-    if not "%UNINSTALL_AUTO%"=="1" (
-        echo Installationsordner wurde wie gewuenscht behalten: %UNINSTALL_DIR%
-    )
+if not "%UNINSTALL_DELETE_DIR%"=="1" goto skip_delete
+if not "%SAFE_TO_DELETE%"=="1" goto unsafe_delete
+
+attrib -r -h -s "%UNINSTALL_DIR%\*.*" /s /d >nul 2>&1
+set "COUNT=0"
+
+:retry_delete
+if not exist "%UNINSTALL_DIR%" goto after_delete
+set /a COUNT+=1
+rmdir /s /q "%UNINSTALL_DIR%" >nul 2>&1
+if exist "%UNINSTALL_DIR%" (
+    powershell -NoProfile -ExecutionPolicy Bypass -Command "Remove-Item -LiteralPath $env:UNINSTALL_DIR -Recurse -Force -ErrorAction SilentlyContinue" >nul 2>&1
 )
+if exist "%UNINSTALL_DIR%" if !COUNT! LSS 15 (
+    ping 127.0.0.1 -n 2 >nul
+    goto retry_delete
+)
+goto after_delete
+
+:unsafe_delete
+if not "%UNINSTALL_AUTO%"=="1" (
+    echo HINWEIS: Verzeichnis "%UNINSTALL_DIR%" wurde aus Sicherheitsgruenden nicht geloescht
+    echo          ^(nicht gefunden oder keine Alarmdurchsage-Dateien enthalten^).
+)
+goto after_delete
+
+:skip_delete
+if not "%UNINSTALL_AUTO%"=="1" (
+    echo Installationsordner wurde wie gewuenscht behalten: %UNINSTALL_DIR%
+)
+
+:after_delete
 
 if not "%UNINSTALL_AUTO%"=="1" (
     echo [4/4] Fertig!

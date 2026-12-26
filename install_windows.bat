@@ -28,7 +28,7 @@ echo ========================================= >> "%LOGFILE%"
 
 echo =========================================
 echo  Alarm Durchsage Server - Windows Installation
-if /I "%TARGET_BRANCH%"=="dev" echo  (Branch: dev)
+if /I "%TARGET_BRANCH%"=="dev" echo  Branch: dev
 echo =========================================
 echo.
 echo Installationsprotokoll wird gespeichert unter:
@@ -103,7 +103,7 @@ if not exist "%INSTALL_DIR%" (
 
     git --version >nul 2>&1
     if !ERRORLEVEL! EQU 0 (
-        echo Git gefunden, klone Repository (Branch: %TARGET_BRANCH%)... >> "%LOGFILE%"
+        echo Git gefunden, klone Repository - Branch: %TARGET_BRANCH%... >> "%LOGFILE%"
         git clone -b %TARGET_BRANCH% https://github.com/Jupiter79/alarm_durchsage.git "%INSTALL_DIR%" >> "%LOGFILE%" 2>&1
     ) else (
         echo FEHLER: Git wurde auf diesem System nicht gefunden! >> "%LOGFILE%"
