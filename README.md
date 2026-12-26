@@ -65,7 +65,7 @@ Diese Ansicht ist für den alltäglichen Gebrauch gedacht – ideal für einen T
 
 Um das System zuverlässig zu betreiben, wird nur wenig Ausstattung benötigt:
 
-* **Hardware:** Ein kleiner Rechner, am besten ein **Raspberry Pi (Linux)** oder ein günstiger **Mini-PC mit Windows**. Das System läuft auf beiden Plattformen problemlos.
+* **Hardware:** Ein kleiner Rechner, am besten ein **Raspberry Pi (Linux)**, ein günstiger **Mini-PC mit Windows** oder ein **Mac (macOS)**. Das System läuft auf allen drei Plattformen problemlos.
 * **Audio-Ausgabe (Lautsprecher):** Du bist hier völlig flexibel, wie der Ton im Haus wiedergegeben wird:
   * **Große Hausanlage:** Über ein Adapterkabel (meist AUX auf Cinch) kannst du den Rechner direkt an die große Lautsprecher- oder ELA-Anlage des Feuerwehrhauses anschließen.
   * **PC-Lautsprecher:** Keine große Anlage vorhanden? Schließe einfach normale PC-Lautsprecher an und platziere sie gut hörbar in der Umkleide.
@@ -77,7 +77,7 @@ Um das System zuverlässig zu betreiben, wird nur wenig Ausstattung benötigt:
 
 ## 🚀 Installation
 
-Es gibt 3 verschiedene Wege, den Alarm Durchsage Server zu installieren, je nachdem, welche Hardware du nutzt:
+Es gibt 4 verschiedene Wege, den Alarm Durchsage Server zu installieren, je nachdem, welche Hardware du nutzt:
 
 ### 1. Fertiges Image (DietPi OS - 64bit)
 
@@ -114,6 +114,20 @@ Wenn du lieber einen klassischen Windows Mini-PC im Feuerwehrhaus stehen hast:
 1. Lade dir die Datei herunter: [👉 install_windows.bat herunterladen](https://github.com/Jupiter79/alarm_durchsage/blob/main/install_windows.bat)  
 2. Mache einen Doppelklick auf die Datei `install_windows.bat`.
 3. Das Skript erledigt alles: Es installiert Python, alle Hilfsprogramme und erstellt eine Verknüpfung im Windows-Autostart. Das System läuft danach automatisch unsichtbar im Hintergrund.
+
+### 4. Manuelle Installation auf macOS (ungeprüft)
+
+> [!WARNING]
+> **Hinweis:** Die macOS-Installation ist **ungeprüft** und wird **nicht offiziell unterstützt**. Die Nutzung erfolgt auf eigene Gefahr.
+
+Für Apple-Rechner (Apple Silicon und Intel Macs):
+
+1. Öffne die App **Terminal** und führe folgenden Befehl aus:
+   ```bash
+   curl -fsSL -O https://raw.githubusercontent.com/Jupiter79/alarm_durchsage/main/install_macos.sh && bash install_macos.sh
+   ```
+2. Das Skript erledigt alles automatisch: Es installiert (falls noch nicht vorhanden) Homebrew, Git, Python 3.11 und FFmpeg, lädt die neueste Programmversion herunter und richtet den automatischen Hintergrundstart beim Anmelden ein.
+3. Danach ist die Weboberfläche unter **http://localhost:8122** (bzw. unter der IP-Adresse des Macs) erreichbar.
 
 ---
 

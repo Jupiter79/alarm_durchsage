@@ -1956,17 +1956,40 @@ def api_update_run(session_token: Optional[str] = Cookie(None)):
 
             else:
                 import shlex
-                logger.info("Native Linux Installation erkannt. Starte entkoppeltes Clean-Install-Update...")
+                is_macos = (platform.system() == "Darwin")
+                logger.info(f"Native {'macOS' if is_macos else 'Linux'} Installation erkannt. Starte entkoppeltes Clean-Install-Update...")
                 update_sh_path = "/tmp/alarm_durchsage_update.sh"
                 q_cwd = shlex.quote(cwd)
                 q_staging = shlex.quote(staging_dir)
                 q_py = shlex.quote(sys.executable)
+                plist_path = os.path.expanduser("~/Library/LaunchAgents/at.alarmdurchsage.server.plist") if is_macos else ""
+                if is_macos:
+                    q_plist = shlex.quote(plist_path)
+                    stop_agent_cmd = (
+                        f'PLIST={q_plist}\n'
+                        'GUI_DOMAIN="gui/$(id -u)"\n'
+                        'if [ -f "$PLIST" ]; then\n'
+                        '  launchctl bootout "$GUI_DOMAIN" "$PLIST" >/dev/null 2>&1 || launchctl unload "$PLIST" >/dev/null 2>&1 || true\n'
+                        'fi\n'
+                    )
+                    start_agent_cmd = (
+                        'if [ -f "$PLIST" ]; then\n'
+                        '  launchctl bootstrap "$GUI_DOMAIN" "$PLIST" >/dev/null 2>&1 || launchctl load -w "$PLIST" >/dev/null 2>&1 || true\n'
+                        'else\n'
+                        f'  nohup {q_py} "$CWD/durchsage.py" </dev/null >/dev/null 2>&1 &\n'
+                        'fi\n'
+                    )
+                else:
+                    stop_agent_cmd = ""
+                    start_agent_cmd = f'nohup {q_py} "$CWD/durchsage.py" </dev/null >/dev/null 2>&1 &\n'
+
                 script_content = (
                     "#!/bin/bash\n"
                     "set -e\n"
                     "sleep 2\n"
                     f"CWD={q_cwd}\n"
                     f"STAGING={q_staging}\n"
+                    + stop_agent_cmd +
                     'for entry in "$CWD"/* "$CWD"/.*; do\n'
                     '  base="$(basename "$entry")"\n'
                     '  case "$base" in .|..|.venv|tts_models) continue ;; esac\n'
@@ -1979,7 +2002,7 @@ def api_update_run(session_token: Optional[str] = Cookie(None)):
                     'rm -rf "$STAGING"\n'
                     'cd "$CWD"\n'
                     f'{q_py} -m pip install -r requirements.txt || true\n'
-                    f'nohup {q_py} "$CWD/durchsage.py" </dev/null >/dev/null 2>&1 &\n'
+                    + start_agent_cmd +
                     'rm -f "$0"\n'
                 )
                 with open(update_sh_path, "w", encoding="utf-8", newline="\n") as sf:
@@ -2602,6 +2625,37 @@ def api_uninstall(delete_files: bool = False, session_token: Optional[str] = Coo
                 os._exit(0)
             except Exception as e:
                 logger.error(f"Fehler beim Starten von uninstall_windows.bat: {e}")
+
+        elif platform.system() == "Darwin":
+            logger.info("macOS Installation erkannt. Starte uninstall_macos.sh entkoppelt...")
+            src_sh = os.path.join(install_dir, "uninstall_macos.sh")
+            sh_path = "/tmp/alarm_durchsage_uninstall.sh"
+            if not os.path.exists(src_sh):
+                logger.error(f"uninstall_macos.sh nicht gefunden unter: {src_sh}")
+                return
+            try:
+                with open(src_sh, "rb") as f_in:
+                    content = f_in.read().replace(b"\r\n", b"\n")
+                with open(sh_path, "wb") as f_out:
+                    f_out.write(content)
+                os.chmod(sh_path, 0o755)
+                log_fh = open("/tmp/alarmdurchsage_uninstall.log", "ab")
+                cmd_args = ["/bin/bash", sh_path, "--auto"]
+                if delete_files:
+                    cmd_args.append("--delete-dir")
+                cmd_args.extend(["--install-dir", install_dir, "--pid", str(os.getpid())])
+                subprocess.Popen(
+                    cmd_args,
+                    cwd="/tmp",
+                    stdin=subprocess.DEVNULL,
+                    stdout=log_fh,
+                    stderr=subprocess.STDOUT,
+                    start_new_session=True,
+                    close_fds=True,
+                )
+                os._exit(0)
+            except Exception as e:
+                logger.error(f"Fehler beim Starten von uninstall_macos.sh: {e}")
 
         else:
             logger.info("Linux Native Installation erkannt. Starte uninstall_linux.sh entkoppelt...")

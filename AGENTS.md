@@ -58,6 +58,7 @@ Jede Änderung (Installer, Uninstaller, Updater, Audio, Pfade, UI) muss auf **al
 1. **Fertiges DietPi OS Image (64-bit, Raspberry Pi):** `install_files/Automation_Custom_Script.sh` ruft `install_linux.sh --install-networkmanager` auf (Docker + `alarm-network-fix.service` + NetworkManager).
 2. **Manuelle Installation auf Linux / Raspberry Pi (Docker / Podman):** `install_linux.sh` (inkl. `--dev`, `--dev --v <version>` und `--install-networkmanager`; Standard: neuestes Release).
 3. **Manuelle Installation auf Windows (portable Python 3.11 Embeddable):** `install_windows.bat` (inkl. `--dev` und `--dev --v <version>`; Standard: neuestes Release, Autostart- und Startmenü-Verknüpfung `Alarmdurchsage Server.lnk`, System-Tray via `pystray`/`Pillow`).
+4. **Manuelle Installation auf macOS (Homebrew + `.venv` + `launchd`):** `install_macos.sh` / `uninstall_macos.sh` (inkl. `--dev` und `--dev --v <version>`; Standard: neuestes Release, Apple Silicon & Intel).
 
 ---
 
@@ -115,6 +116,6 @@ Je nach geänderten Dateien mindestens ausführen:
 
 - Python: `python3 -m py_compile durchsage.py` (und ggf. `__pycache__` entfernen)
 - JavaScript: `node --check static/app.js`
-- Shell: `bash -n install_linux.sh uninstall_linux.sh`
+- Shell: `bash -n install_linux.sh uninstall_linux.sh install_macos.sh uninstall_macos.sh`
 - Windows Batch: reines CRLF (`\r\n`), keine `:label` in `(...)`-Blöcken, keine unescapeten `)` in `(...)`-Blöcken, kein `timeout /t`
 - Git: `git status -s` prüfen (keine temporären Dateien, keine Testartefakte oder `__pycache__` committen)
