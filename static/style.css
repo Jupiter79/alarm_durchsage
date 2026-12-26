@@ -125,6 +125,31 @@ h1, h2, h3, h4, h5 {
     color: var(--primary-color) !important;
 }
 
+/* Dev-Branch Header */
+.navbar.navbar-dev {
+    background: linear-gradient(90deg, #ff9800 0%, #f57c00 100%);
+    border-bottom-color: #e65100;
+}
+.navbar.navbar-dev .navbar-brand,
+.navbar.navbar-dev .nav-link {
+    color: #ffffff !important;
+}
+.navbar.navbar-dev .nav-link:hover,
+.navbar.navbar-dev .nav-link.active {
+    color: #fff3e0 !important;
+    text-decoration: underline;
+    text-underline-offset: 6px;
+}
+.navbar.navbar-dev .btn-outline-secondary {
+    color: #ffffff;
+    border-color: rgba(255, 255, 255, 0.75);
+}
+.navbar.navbar-dev .btn-outline-secondary:hover {
+    background-color: rgba(255, 255, 255, 0.2);
+    border-color: #ffffff;
+    color: #ffffff;
+}
+
 /* Footer */
 footer {
     margin-top: auto;

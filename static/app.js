@@ -521,6 +521,11 @@ async function checkSystemStatus() {
                 if (radio) radio.checked = true;
             }
 
+            const navbarEl = document.querySelector('nav.navbar');
+            if (navbarEl) {
+                navbarEl.classList.toggle('navbar-dev', Boolean(status.is_dev));
+            }
+
             // OS Dependent UI
             const navItem = document.getElementById('nav-item-internet');
             const uninstallContainer = document.getElementById('uninstall-container');

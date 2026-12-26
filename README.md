@@ -93,11 +93,12 @@ Das System erkennt automatisch alle verfügbaren Audioanschlüsse:
 
 Wenn du bereits ein Linux (z.B. Ubuntu oder Raspberry Pi OS) am Laufen hast, empfehlen wir die Nutzung von **Docker**. Das Programm wird dabei isoliert und sicher ausgeführt.
 
-1. Lade dir das Installationsskript herunter: [👉 install_linux.sh herunterladen](https://raw.githubusercontent.com/Jupiter79/alarm_durchsage/main/install_linux.sh)  
-   *(Oder per Terminal: `curl -O https://raw.githubusercontent.com/Jupiter79/alarm_durchsage/main/install_linux.sh`)*
-2. Führe das Skript im Terminal aus: `bash install_linux.sh`  
-   *(Für inkludierte WLAN-Verwaltung: `bash install_linux.sh --install-networkmanager`)*
-3. Das Skript lädt den Code, baut den Container und richtet einen **Autostart** ein. Bei einem Neustart fährt das System ganz von alleine wieder hoch.
+1. Führe folgenden Befehl im Terminal aus (lädt das Skript herunter und startet es direkt – kein `chmod` nötig):
+   ```bash
+   curl -fsSL -O https://raw.githubusercontent.com/Jupiter79/alarm_durchsage/main/install_linux.sh && bash install_linux.sh
+   ```
+   *(Für inkludierte WLAN-Verwaltung: `curl -fsSL -O https://raw.githubusercontent.com/Jupiter79/alarm_durchsage/main/install_linux.sh && bash install_linux.sh --install-networkmanager`)*
+2. Das Skript lädt den Code, baut den Container und richtet einen **Autostart** ein. Bei einem Neustart fährt das System ganz von alleine wieder hoch.
 
 ### 3. Manuelle Installation auf Windows
 
@@ -115,19 +116,19 @@ Das System unterscheidet automatisch zwischen einem Erstalarm (**Gong 1: Einsatz
 
 Da nicht jedes Feuerwehr-Konto bei *feuerwehreinsatz.info* (FWEI) denselben Funktionsumfang für Statusmeldungen hat, unterstützt das System ab Version **v1.3.0** zwei verschiedene Methoden:
 
-1. **Methode 1 (Echtzeit-Status via FWEI):**
-   Falls die Feuerwehr Zugriff auf das Statuscode-Feature hat bzw. dieses aktiviert ist, fragt das System den Live-Status direkt von der Leitstelle ab:
-   * **Status 2 (`state == 2`):** Feuerwehr ist einsatzbereit im Rüsthaus (Ruhezustand) ➔ Einstufung als **Neueinsatz (Gong 1)**.
-   * **Status ungleich 2 (`state != 2`):** Feuerwehr ist bereits alarmiert oder ausgerückt ➔ Einstufung als **Folgeeinsatz (Gong 2)**.
+1. **Methode 1 (Echtzeit-Status über FWEI):**
+   Falls eure Feuerwehr das Statusmeldesystem nutzt, fragt das System den aktuellen Status direkt von der Leitstelle ab:
+   * **Status 2 (Einsatzbereit im Rüsthaus):** Es läuft aktuell kein Einsatz ➔ Einstufung als **Neueinsatz (Gong 1)**.
+   * **Jeder andere Status (z. B. bereits alarmiert oder ausgerückt):** Die Feuerwehr ist schon im Einsatz ➔ Einstufung als **Folgeeinsatz (Gong 2)**.
 
-2. **Methode 2 (60-Minuten-Zeitfenster als automatischer Fallback):**
-   Für Feuerwehren, die noch nicht das Statusmeldesystem nutzen (der FWEI-Server liefert dabei keine Statusdaten bzw. ein leeres `data: []`). Das System erkennt dies automatisch und wechselt nahtlos in den 60-Minuten-Modus:
+2. **Methode 2 (60-Minuten-Zeitfenster als automatische Alternative):**
+   Für Feuerwehren, die noch kein Statusmeldesystem nutzen, liefert der FWEI-Server keine Statusdaten zurück. Das System erkennt das automatisch und wechselt in den 60-Minuten-Modus:
    * Der erste eingehende Einsatz gilt als **Neueinsatz (Gong 1)**.
-   * Jeder weitere Einsatz, der innerhalb der nächsten **60 Minuten** alarmiert wird, gilt als **Folgeeinsatz (Gong 2)**.
+   * Jeder weitere Einsatz innerhalb der nächsten **60 Minuten** gilt als **Folgeeinsatz (Gong 2)**.
    * Liegt der letzte Einsatz länger als 60 Minuten zurück, wird der nächste Alarm wieder als Erstalarm (Gong 1) eingestuft.
 
 > [!NOTE]
-> Unabhängig von der Methode: Durchsage, Wiederholungen (`repeatAlert`), Webhook-Aufrufe und Wake-on-LAN werden bei **jedem** Einsatz immer vollständig ausgeführt.
+> Unabhängig von der Methode: Durchsage, automatische Wiederholungen, Webhook-Aufrufe und Wake-on-LAN werden bei **jedem** Einsatz immer vollständig ausgeführt.
 
 ---
 

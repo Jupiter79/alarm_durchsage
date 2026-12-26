@@ -2263,12 +2263,14 @@ def api_system_status():
             
     network_disabled = os.environ.get("NETWORK_MANAGEMENT_DISABLED", "false").lower() == "true"
     cfg_live = load_config()
+    is_dev = (_get_git_branch(os.path.dirname(os.path.abspath(__file__))) == "dev")
     return {
         "ffmpeg_installed": has_ffmpeg,
         "os": platform.system(),
         "network_disabled": network_disabled,
         "critical_error": crit_error,
-        "alarm_mode": cfg_live.get("ui", {}).get("alarm_mode", "full")
+        "alarm_mode": cfg_live.get("ui", {}).get("alarm_mode", "full"),
+        "is_dev": is_dev
     }
 
 
