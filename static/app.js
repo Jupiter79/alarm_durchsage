@@ -1613,9 +1613,162 @@ window.loadNetworkStatus = async function () {
 };
 
 // --- Updates ---
+let updatePollTimer = null;
+let updateElapsedTimer = null;
+
+function _formatElapsed(sec) {
+    const m = Math.floor(sec / 60);
+    const s = sec % 60;
+    return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+function _renderUpdateProgress(st) {
+    const box = document.getElementById('update-progress-box');
+    const bar = document.getElementById('update-progress-bar');
+    const stepEl = document.getElementById('update-progress-step');
+    const pctEl = document.getElementById('update-progress-pct');
+    const logEl = document.getElementById('update-progress-log');
+    const errEl = document.getElementById('update-progress-error');
+    if (!box || !bar || !stepEl || !pctEl) return;
+
+    box.style.display = 'block';
+    const pct = Math.max(0, Math.min(100, Number(st.percent || 0)));
+    bar.style.width = `${pct}%`;
+    bar.setAttribute('aria-valuenow', String(pct));
+    pctEl.textContent = `${pct}%`;
+    stepEl.textContent = st.step || 'Update läuft...';
+
+    bar.classList.remove('bg-info', 'bg-success', 'bg-danger', 'progress-bar-animated', 'progress-bar-striped');
+    if (st.state === 'error') {
+        bar.classList.add('bg-danger');
+        if (errEl) {
+            errEl.textContent = st.error || st.step || 'Unbekannter Fehler beim Update.';
+            errEl.style.display = 'block';
+        }
+    } else if (st.state === 'done') {
+        bar.classList.add('bg-success');
+        if (errEl) errEl.style.display = 'none';
+    } else {
+        bar.classList.add('bg-info', 'progress-bar-striped', 'progress-bar-animated');
+        if (errEl) errEl.style.display = 'none';
+    }
+
+    if (logEl) {
+        const logs = Array.isArray(st.logs) ? st.logs : [];
+        if (logs.length > 0) {
+            logEl.textContent = logs.join('\n');
+            logEl.style.display = 'block';
+            logEl.scrollTop = logEl.scrollHeight;
+        } else {
+            logEl.style.display = 'none';
+        }
+    }
+}
+
+function _stopUpdateTimers() {
+    if (updatePollTimer) {
+        clearInterval(updatePollTimer);
+        updatePollTimer = null;
+    }
+    if (updateElapsedTimer) {
+        clearInterval(updateElapsedTimer);
+        updateElapsedTimer = null;
+    }
+}
+
+function _startUpdatePolling(initialBootId, startedAtMs) {
+    _stopUpdateTimers();
+    const btn = document.getElementById('btn-run-update');
+    const elapsedEl = document.getElementById('update-progress-elapsed');
+    const alertEl = document.getElementById('update-alert');
+    if (alertEl) alertEl.style.display = 'block';
+    if (btn) {
+        btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin me-2"></i>Update läuft...';
+        btn.disabled = true;
+    }
+
+    const startMs = startedAtMs || Date.now();
+    if (elapsedEl) {
+        elapsedEl.textContent = _formatElapsed(Math.max(0, Math.floor((Date.now() - startMs) / 1000)));
+    }
+    updateElapsedTimer = setInterval(() => {
+        if (elapsedEl) {
+            elapsedEl.textContent = _formatElapsed(Math.max(0, Math.floor((Date.now() - startMs) / 1000)));
+        }
+    }, 1000);
+
+    let attempts = 0;
+    let wentDown = false;
+
+    const finishSuccess = (msg) => {
+        _stopUpdateTimers();
+        _renderUpdateProgress({
+            state: 'done',
+            percent: 100,
+            step: msg || 'Update abgeschlossen! Seite wird neu geladen...'
+        });
+        setTimeout(() => window.location.reload(), 1500);
+    };
+
+    updatePollTimer = setInterval(async () => {
+        attempts++;
+        try {
+            const res = await fetch('/api/update_status', { cache: 'no-store' });
+            if (res.status === 401 && wentDown) {
+                finishSuccess('Neuer Server gestartet! Seite wird neu geladen...');
+                return;
+            }
+            if (res.ok) {
+                const st = await res.json();
+                _renderUpdateProgress(st);
+
+                if (st.state === 'error') {
+                    _stopUpdateTimers();
+                    if (btn) {
+                        btn.innerHTML = '<i class="fa-solid fa-arrows-rotate me-2"></i>Erneut versuchen';
+                        btn.disabled = false;
+                    }
+                    return;
+                }
+
+                if (st.boot_id && initialBootId && st.boot_id !== initialBootId) {
+                    finishSuccess('Update abgeschlossen! Neuer Server ist aktiv – lade Seite neu...');
+                    return;
+                }
+
+                if (wentDown && (st.state === 'done' || st.state === 'idle')) {
+                    finishSuccess('Update abgeschlossen! Seite wird neu geladen...');
+                    return;
+                }
+            }
+        } catch (e) {
+            wentDown = true;
+            _renderUpdateProgress({
+                state: 'restarting',
+                percent: 90,
+                step: 'Server startet neu – warte auf Verbindung...'
+            });
+        }
+
+        if (attempts > 300) {
+            _stopUpdateTimers();
+            _renderUpdateProgress({
+                state: 'error',
+                percent: 90,
+                step: 'Zeitüberschreitung beim Warten auf den Neustart.',
+                error: 'Das Update dauert ungewöhnlich lange (über 10 Minuten). Bitte prüfe das Programmlog oder lade die Seite manuell neu.'
+            });
+            if (btn) {
+                btn.innerHTML = '<i class="fa-solid fa-arrows-rotate me-2"></i>Jetzt aktualisieren';
+                btn.disabled = false;
+            }
+        }
+    }, 2000);
+}
+
 async function checkUpdate() {
     try {
-        const res = await fetch('/api/update_check');
+        const res = await fetch('/api/update_check', { cache: 'no-store' });
         if (res.ok) {
             const data = await res.json();
             if (data.update_available) {
@@ -1635,6 +1788,20 @@ async function checkUpdate() {
                 document.getElementById('update-alert').style.display = 'block';
             }
         }
+
+        // Laufendes oder fehlgeschlagenes Update beim Öffnen/Neuladen weiter anzeigen
+        const stRes = await fetch('/api/update_status', { cache: 'no-store' });
+        if (stRes.ok) {
+            const st = await stRes.json();
+            const ageSec = st.updated_at ? (Date.now() / 1000 - st.updated_at) : 9999;
+            if ((st.state === 'running' || st.state === 'restarting') && ageSec < 600) {
+                _renderUpdateProgress(st);
+                _startUpdatePolling(st.boot_id || '', st.started_at ? st.started_at * 1000 : Date.now());
+            } else if (st.state === 'error' && ageSec < 3600) {
+                document.getElementById('update-alert').style.display = 'block';
+                _renderUpdateProgress(st);
+            }
+        }
     } catch (e) {
         console.error("Fehler beim Update Check", e);
     }
@@ -1644,36 +1811,40 @@ async function runUpdate() {
     if (!confirm("Möchtest du das Update jetzt installieren? Der Server wird dabei neu gestartet.")) return;
 
     const btn = document.getElementById('btn-run-update');
-    btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin me-2"></i>Installiert... (Lädt automatisch neu)';
+    btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin me-2"></i>Update läuft...';
     btn.disabled = true;
 
+    let initialBootId = '';
     try {
-        await fetch('/api/update_run', { method: 'POST' });
+        const preRes = await fetch('/api/update_status', { cache: 'no-store' });
+        if (preRes.ok) {
+            const pre = await preRes.json();
+            initialBootId = pre.boot_id || '';
+        }
+    } catch (e) {}
 
-        let attempts = 0;
-        let wentDown = false;
-        const checkAlive = setInterval(async () => {
-            attempts++;
-            try {
-                const res = await fetch('/api/auth_status');
-                if (res.ok) {
-                    if (wentDown) {
-                        clearInterval(checkAlive);
-                        window.location.reload();
-                    }
-                }
-            } catch (e) {
-                wentDown = true;
-            }
+    _renderUpdateProgress({
+        state: 'running',
+        percent: 5,
+        step: 'Starte Update-Prozess...',
+        logs: []
+    });
 
-            if (attempts > 60) {
-                clearInterval(checkAlive);
-                alert("Update dauerte zu lange. Bitte lade die Seite manuell neu.");
-            }
-        }, 2000);
-
+    try {
+        const runRes = await fetch('/api/update_run', { method: 'POST' });
+        if (!runRes.ok) {
+            throw new Error(`HTTP ${runRes.status}`);
+        }
+        const runData = await runRes.json();
+        if (runData.boot_id) initialBootId = runData.boot_id;
+        _startUpdatePolling(initialBootId, Date.now());
     } catch (e) {
-        alert("Fehler beim Starten des Updates.");
+        _renderUpdateProgress({
+            state: 'error',
+            percent: 0,
+            step: 'Fehler beim Starten des Updates.',
+            error: String(e)
+        });
         btn.innerHTML = '<i class="fa-solid fa-arrows-rotate me-2"></i>Jetzt aktualisieren';
         btn.disabled = false;
     }

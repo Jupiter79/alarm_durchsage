@@ -53,6 +53,9 @@ DEFAULT_LOCAL_NORMALIZE_AUDIO = True
 TELEMETRY_URL = "https://ff-spittal.at/intern/durchsage_stats/api.php"
 TELEMETRY_INTERVAL_SECONDS = 900  # alle 15 Minuten
 SERVER_START_TIME = time.time()
+SERVER_BOOT_ID = secrets.token_hex(8)
+UPDATE_STATUS_FILE = "update_status.json"
+_update_status_lock = threading.Lock()
 VALID_PIPER_VOICES = [
     "de_DE-thorsten-medium",
     "de_DE-thorsten-high",
@@ -1346,8 +1349,9 @@ def api_auth_status(session_token: Optional[str] = Cookie(None)):
             "role": role,
             "tts_mode_selected": bool(audio_cfg.get("tts_mode_selected", False)) if role == "admin" else True,
             "tts_mode": audio_cfg.get("tts_mode", "local"),
+            "boot_id": SERVER_BOOT_ID,
         }
-    return {"authenticated": False}
+    return {"authenticated": False, "boot_id": SERVER_BOOT_ID}
 
 def _get_git_branch(cwd: str) -> str:
     try:
@@ -1626,12 +1630,117 @@ def _resolve_latest_release_tag(cwd: str) -> str:
     raise RuntimeError("Konnte keine aktuelle Release-Version ermitteln.")
 
 
-def _prepare_clean_update_staging(cwd: str, staging_dir: str, is_dev_branch: bool) -> str:
+def _read_update_status(cwd: str) -> dict:
+    path = os.path.join(cwd, UPDATE_STATUS_FILE)
+    if not os.path.exists(path):
+        return {
+            "state": "idle",
+            "percent": 0,
+            "step": "",
+            "target_version": "",
+            "error": "",
+            "logs": [],
+            "boot_id": SERVER_BOOT_ID,
+        }
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if not isinstance(data, dict):
+            raise ValueError("Invalid update status JSON")
+        data.setdefault("state", "idle")
+        data.setdefault("percent", 0)
+        data.setdefault("step", "")
+        data.setdefault("target_version", "")
+        data.setdefault("error", "")
+        data.setdefault("logs", [])
+        data["boot_id"] = SERVER_BOOT_ID
+        return data
+    except Exception:
+        return {
+            "state": "idle",
+            "percent": 0,
+            "step": "",
+            "target_version": "",
+            "error": "",
+            "logs": [],
+            "boot_id": SERVER_BOOT_ID,
+        }
+
+
+def _write_update_status(
+    cwd: str,
+    state: str,
+    percent: int,
+    step: str,
+    target_version: Optional[str] = None,
+    error: str = "",
+    log_line: Optional[str] = None,
+    reset: bool = False,
+):
+    with _update_status_lock:
+        path = os.path.join(cwd, UPDATE_STATUS_FILE)
+        now_ts = time.time()
+        stamp = datetime.now().strftime("%H:%M:%S")
+        prev = {}
+        if not reset and os.path.exists(path):
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    prev = json.load(f)
+                if not isinstance(prev, dict):
+                    prev = {}
+            except Exception:
+                prev = {}
+        logs = [] if reset else list(prev.get("logs", []))
+        msg = (log_line if log_line is not None else step).strip()
+        if msg:
+            entry = f"[{stamp}] {msg}"
+            if not logs or not logs[-1].endswith(f"] {msg}"):
+                logs.append(entry)
+            if len(logs) > 30:
+                logs = logs[-30:]
+
+        payload = {
+            "state": state,
+            "percent": max(0, min(100, int(percent))),
+            "step": step,
+            "target_version": target_version if target_version is not None else prev.get("target_version", ""),
+            "started_at": now_ts if reset else prev.get("started_at", now_ts),
+            "updated_at": now_ts,
+            "error": error,
+            "logs": logs,
+            "boot_id": SERVER_BOOT_ID,
+        }
+        tmp_path = path + ".tmp"
+        try:
+            with open(tmp_path, "w", encoding="utf-8") as f:
+                json.dump(payload, f, indent=2, ensure_ascii=False)
+            os.replace(tmp_path, path)
+        except Exception as e:
+            logger.debug(f"Konnte update_status.json nicht schreiben: {e}")
+
+
+@app.get("/api/update_status")
+def api_update_status(session_token: Optional[str] = Cookie(None)):
+    if session_token not in active_sessions or active_sessions.get(session_token) != "admin":
+        raise HTTPException(status_code=401, detail="Unauthorized (Admin only)")
+    cwd = os.path.dirname(os.path.abspath(__file__))
+    status_data = _read_update_status(cwd)
+    try:
+        cfg_live = load_config()
+        status_data["current_version"] = cfg_live.get("version", "unknown")
+    except Exception:
+        status_data["current_version"] = "unknown"
+    return status_data
+
+
+def _prepare_clean_update_staging(cwd: str, staging_dir: str, is_dev_branch: bool, progress_cb=None) -> str:
     if os.path.exists(staging_dir):
         shutil.rmtree(staging_dir, ignore_errors=True)
 
     repo_url = "https://github.com/Jupiter79/alarm_durchsage.git"
     logger.info(f"Erstelle saubere Neu-Installation im Staging-Ordner: {staging_dir}")
+    if progress_cb:
+        progress_cb(20, "Lade aktuelle Version von GitHub herunter (frischer Klon)...", None)
     subprocess.run(
         ["git", "-c", "safe.directory=*", "clone", repo_url, staging_dir],
         check=True,
@@ -1651,6 +1760,8 @@ def _prepare_clean_update_staging(cwd: str, staging_dir: str, is_dev_branch: boo
         )
 
     if is_dev_branch:
+        if progress_cb:
+            progress_cb(35, "Wechsle auf Branch 'dev'...", "dev")
         run_staging_git(["fetch", "origin", "dev"])
         run_staging_git(["checkout", "dev"])
         run_staging_git(["reset", "--hard", "origin/dev"])
@@ -1663,10 +1774,23 @@ def _prepare_clean_update_staging(cwd: str, staging_dir: str, is_dev_branch: boo
         ).strip()
         resolved_version = f"dev-{short_sha}" if short_sha else "dev"
     else:
+        if progress_cb:
+            progress_cb(32, "Ermittle neuestes Release...", None)
         target_tag = _resolve_latest_release_tag(cwd)
+        if progress_cb:
+            progress_cb(38, f"Wechsle auf Release {target_tag}...", target_tag)
         run_staging_git(["fetch", "--tags", "--force"])
         run_staging_git(["checkout", target_tag])
         resolved_version = target_tag
+
+    # Einheitliche Dateirechte für bessere Docker-Build-Cache-Treffer
+    for cache_rel in ("requirements.txt", "Dockerfile", "docker-compose.yml"):
+        fp = os.path.join(staging_dir, cache_rel)
+        if os.path.exists(fp):
+            try:
+                os.chmod(fp, 0o644)
+            except Exception:
+                pass
 
     # Integritätsprüfung vor dem Ersetzen der Live-Installation
     required_files = [
@@ -1739,6 +1863,8 @@ def _copy_user_data_to_staging(src_dir: str, staging_dir: str, memory_cfg: Optio
         additions.append("log.json")
     if "system.log" not in ignore_content:
         additions.append("system.log")
+    if UPDATE_STATUS_FILE not in ignore_content:
+        additions.append(UPDATE_STATUS_FILE)
     if additions:
         with open(gitignore_path, "a", encoding="utf-8") as f:
             f.write("\n" + "\n".join(additions) + "\n")
@@ -1757,11 +1883,22 @@ def api_update_run(session_token: Optional[str] = Cookie(None)):
     if session_token not in active_sessions or active_sessions.get(session_token) != "admin":
         raise HTTPException(status_code=401, detail="Unauthorized (Admin only)")
 
+    cwd_init = os.path.dirname(os.path.abspath(__file__))
+    cur_status = _read_update_status(cwd_init)
+    if cur_status.get("state") in ("running", "restarting"):
+        age = time.time() - float(cur_status.get("updated_at") or 0)
+        if age < 600:
+            return {"status": "Update läuft bereits", "already_running": True}
+
+    _write_update_status(cwd_init, "running", 5, "Update wird vorbereitet...", target_version="", error="", reset=True)
+
     def run_update():
         logger.info("Starte Clean-Install-Update-Prozess...")
         cwd = os.path.dirname(os.path.abspath(__file__))
         staging_dir = ""
+        latest_version = ""
         try:
+            _write_update_status(cwd, "running", 10, "Sichere aktuelle Einstellungen und Protokolle...")
             # Benutzerdaten in Memory sichern
             memory_cfg = None
             memory_log = None
@@ -1785,9 +1922,14 @@ def api_update_run(session_token: Optional[str] = Cookie(None)):
             else:
                 staging_dir = os.path.join(tempfile.gettempdir(), f"alarm_update_staging_{os.getpid()}")
 
-            latest_version = _prepare_clean_update_staging(cwd, staging_dir, is_dev_branch)
+            def _progress(pct, msg, tv=None):
+                _write_update_status(cwd, "running", pct, msg, target_version=tv)
+
+            latest_version = _prepare_clean_update_staging(cwd, staging_dir, is_dev_branch, progress_cb=_progress)
+            _write_update_status(cwd, "running", 45, f"Übertrage Konfiguration, Logs und eigene Gongs in {latest_version}...", target_version=latest_version)
             _copy_user_data_to_staging(cwd, staging_dir, memory_cfg, memory_log, latest_version)
             logger.info(f"Staging-Version '{latest_version}' vollständig vorbereitet inkl. aller Benutzerdaten & Gongs.")
+            _write_update_status(cwd, "running", 52, f"Version {latest_version} vollständig vorbereitet.", target_version=latest_version)
 
             if is_docker:
                 import shlex
@@ -1797,43 +1939,124 @@ def api_update_run(session_token: Optional[str] = Cookie(None)):
                 img_id = meta.get("image_id", "")
                 host_dir = meta.get("host_install_dir", "")
 
-                # Primärpfad: Host-Helper via docker.sock + nsenter + systemd-run (atomarer Swap mit Rollback + Compose rebuild)
+                # Primärpfad: Host-Helper via docker.sock + nsenter + systemd-run (atomarer Swap mit Rollback + 2-stufiges Build-vor-Recreate)
                 if img_id and host_dir:
+                    _write_update_status(cwd, "running", 55, "Starte Host-Update-Dienst für Container-Neubau...", target_version=latest_version)
                     q_host_dir = shlex.quote(host_dir)
                     q_new_dir = shlex.quote(f"{host_dir}_update_new")
                     q_old_dir = shlex.quote(f"{host_dir}_update_old")
                     q_staging = shlex.quote(f"{host_dir}/.update_staging")
                     q_cid = shlex.quote(cid)
+                    q_ver = shlex.quote(latest_version)
                     update_sh = (
                         "#!/bin/bash\n"
                         "set -u\n"
+                        'export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"\n'
+                        'exec > >(tee -a /tmp/alarmdurchsage_update.log) 2>&1\n'
+                        'echo "=== Clean-Install-Update gestartet: $(date) ==="\n'
                         f"HOST_DIR={q_host_dir}\n"
                         f"NEW_DIR={q_new_dir}\n"
                         f"OLD_DIR={q_old_dir}\n"
                         f"STAGING={q_staging}\n"
-                        "sleep 2\n"
-                        'if [ ! -d "$STAGING" ]; then echo "Staging fehlt: $STAGING"; exit 1; fi\n'
+                        f"OLD_CID={q_cid}\n"
+                        f"TARGET_VER={q_ver}\n"
+                        'write_status() {\n'
+                        '  local st="$1" pct="$2" step="$3" err="${4:-}"\n'
+                        '  for d in "$OLD_DIR" "$HOST_DIR"; do\n'
+                        '    if [ -d "$d" ]; then\n'
+                        '      UPD_FILE="$d/update_status.json" UPD_ST="$st" UPD_PCT="$pct" UPD_STEP="$step" UPD_ERR="$err" UPD_VER="$TARGET_VER" python3 - << \'PYEOF\' 2>/dev/null || true\n'
+                        'import json, os, time, datetime\n'
+                        'p = os.environ["UPD_FILE"]\n'
+                        'prev = {}\n'
+                        'if os.path.exists(p):\n'
+                        '    try:\n'
+                        '        with open(p, "r", encoding="utf-8") as f: prev = json.load(f)\n'
+                        '    except Exception: prev = {}\n'
+                        'logs = list(prev.get("logs", []))\n'
+                        'stamp = datetime.datetime.now().strftime("%H:%M:%S")\n'
+                        'step = os.environ["UPD_STEP"]\n'
+                        'if step and (not logs or not logs[-1].endswith("] " + step)):\n'
+                        '    logs.append(f"[{stamp}] {step}")\n'
+                        'logs = logs[-30:]\n'
+                        'data = {\n'
+                        '    "state": os.environ["UPD_ST"],\n'
+                        '    "percent": int(os.environ["UPD_PCT"]),\n'
+                        '    "step": step,\n'
+                        '    "target_version": os.environ["UPD_VER"],\n'
+                        '    "started_at": prev.get("started_at", time.time()),\n'
+                        '    "updated_at": time.time(),\n'
+                        '    "error": os.environ.get("UPD_ERR", ""),\n'
+                        '    "logs": logs,\n'
+                        '    "boot_id": prev.get("boot_id", "")\n'
+                        '}\n'
+                        'tmp = p + ".tmp"\n'
+                        'with open(tmp, "w", encoding="utf-8") as f: json.dump(data, f, indent=2, ensure_ascii=False)\n'
+                        'os.replace(tmp, p)\n'
+                        'PYEOF\n'
+                        '    fi\n'
+                        '  done\n'
+                        '}\n'
+                        'append_syslog() {\n'
+                        '  local msg="$1"\n'
+                        '  if [ -d "$HOST_DIR" ]; then\n'
+                        '    printf "%s - ERROR - %s\\n" "$(date "+%Y-%m-%d %H:%M:%S,000")" "$msg" >> "$HOST_DIR/system.log" 2>/dev/null || true\n'
+                        '  fi\n'
+                        '}\n'
+                        'sleep 2\n'
+                        'if [ ! -d "$STAGING" ]; then\n'
+                        '  echo "FEHLER: Staging-Ordner fehlt: $STAGING"\n'
+                        '  OLD_DIR="$HOST_DIR" write_status error 0 "Update fehlgeschlagen: Staging-Ordner fehlt." "$STAGING"\n'
+                        '  append_syslog "Clean-Install-Update fehlgeschlagen: Staging-Ordner fehlt ($STAGING)"\n'
+                        '  exit 1\n'
+                        'fi\n'
                         'rm -rf "$NEW_DIR" "$OLD_DIR"\n'
                         'mv "$STAGING" "$NEW_DIR" || exit 1\n'
                         'if [ -f "$HOST_DIR/system.log" ]; then cp -f "$HOST_DIR/system.log" "$NEW_DIR/system.log" 2>/dev/null || true; fi\n'
+                        'if [ -f "$HOST_DIR/update_status.json" ]; then cp -f "$HOST_DIR/update_status.json" "$NEW_DIR/update_status.json" 2>/dev/null || true; fi\n'
+                        'if [ ! -f "$NEW_DIR/.env" ] || ! grep -q "=" "$NEW_DIR/.env" 2>/dev/null; then\n'
+                        '  printf "NETWORK_MANAGEMENT_DISABLED=true\\nAUDIO_DEVICE_MOUNT=/dev/snd:/dev/snd\\nPULSE_SOCKET_MOUNT=/dev/null:/tmp/dummy_pulse\\nPULSE_COOKIE_MOUNT=/dev/null:/tmp/dummy_cookie\\nSDL_AUDIODRIVER=alsa\\n" > "$NEW_DIR/.env"\n'
+                        'fi\n'
                         'mv "$HOST_DIR" "$OLD_DIR" || { mv "$NEW_DIR" "$STAGING" 2>/dev/null || true; exit 1; }\n'
                         'mv "$NEW_DIR" "$HOST_DIR" || { mv "$OLD_DIR" "$HOST_DIR"; exit 1; }\n'
                         'cd "$HOST_DIR" || { rm -rf "$HOST_DIR"; mv "$OLD_DIR" "$HOST_DIR"; exit 1; }\n'
-                        'if docker compose version >/dev/null 2>&1; then COMPOSE="docker compose"; '
-                        'elif command -v docker-compose >/dev/null 2>&1; then COMPOSE="docker-compose"; '
-                        'elif command -v podman-compose >/dev/null 2>&1; then COMPOSE="podman-compose"; '
+                        'write_status running 60 "Baue Container-Image neu (kann auf dem Raspberry Pi 1-3 Min. dauern)..."\n'
+                        'if docker compose version >/dev/null 2>&1; then COMPOSE="docker compose";\n'
+                        'elif command -v docker-compose >/dev/null 2>&1; then COMPOSE="docker-compose";\n'
+                        'elif command -v podman compose >/dev/null 2>&1; then COMPOSE="podman compose";\n'
+                        'elif command -v podman-compose >/dev/null 2>&1; then COMPOSE="podman-compose";\n'
                         'else COMPOSE="docker compose"; fi\n'
-                        'if $COMPOSE --profile pi up -d --build; then\n'
-                        '  rm -rf "$OLD_DIR"\n'
-                        '  echo "Clean-Install-Update erfolgreich abgeschlossen."\n'
-                        'else\n'
-                        '  echo "Compose-Neustart fehlgeschlagen, führe Rollback aus..."\n'
-                        '  cd /tmp\n'
-                        '  rm -rf "$HOST_DIR"\n'
-                        '  mv "$OLD_DIR" "$HOST_DIR"\n'
-                        '  cd "$HOST_DIR" && ($COMPOSE --profile pi up -d || docker restart ' + q_cid + ' || true)\n'
-                        '  exit 1\n'
+                        'PROFILE_ARGS="--profile pi"\n'
+                        'if ! $COMPOSE --profile pi config >/dev/null 2>&1; then PROFILE_ARGS=""; fi\n'
+                        'BUILD_LOG="/tmp/alarmdurchsage_build.log"\n'
+                        'if $COMPOSE $PROFILE_ARGS build > "$BUILD_LOG" 2>&1; then\n'
+                        '  cat "$BUILD_LOG"\n'
+                        '  write_status restarting 85 "Image fertig! Starte neuen Container..."\n'
+                        '  if $COMPOSE $PROFILE_ARGS up -d --force-recreate >> "$BUILD_LOG" 2>&1; then\n'
+                        '    write_status done 100 "Update auf $TARGET_VER erfolgreich abgeschlossen!"\n'
+                        '    rm -rf "$OLD_DIR"\n'
+                        '    echo "Clean-Install-Update erfolgreich abgeschlossen."\n'
+                        '    exit 0\n'
+                        '  fi\n'
+                        '  echo "Erster up-Versuch fehlgeschlagen, entferne ggf. alten Container wegen Namenskonflikt..."\n'
+                        '  docker rm -f alarmdurchsage-pi "$OLD_CID" >/dev/null 2>&1 || true\n'
+                        '  if $COMPOSE $PROFILE_ARGS up -d >> "$BUILD_LOG" 2>&1; then\n'
+                        '    write_status done 100 "Update auf $TARGET_VER erfolgreich abgeschlossen!"\n'
+                        '    rm -rf "$OLD_DIR"\n'
+                        '    echo "Clean-Install-Update nach Container-Ersetzung erfolgreich abgeschlossen."\n'
+                        '    exit 0\n'
+                        '  fi\n'
                         'fi\n'
+                        'ERR_TAIL="$(tail -n 12 "$BUILD_LOG" 2>/dev/null | tr "\\n" " " | cut -c1-450)"\n'
+                        'echo "FEHLER beim Docker-Update: $ERR_TAIL"\n'
+                        'echo "Führe automatisches Rollback auf vorherigen Stand aus..."\n'
+                        'cd /tmp\n'
+                        'rm -rf "$HOST_DIR"\n'
+                        'mv "$OLD_DIR" "$HOST_DIR"\n'
+                        'OLD_DIR="$HOST_DIR"\n'
+                        'write_status error 0 "Container-Neubau fehlgeschlagen – Rollback durchgeführt." "$ERR_TAIL"\n'
+                        'append_syslog "Clean-Install-Update fehlgeschlagen (Rollback durchgeführt): $ERR_TAIL"\n'
+                        'cd "$HOST_DIR" && ($COMPOSE $PROFILE_ARGS up -d || docker start "$OLD_CID" || true)\n'
+                        'exit 1\n'
                     )
                     import base64
                     b64_script = base64.b64encode(update_sh.encode("utf-8")).decode("ascii")
@@ -1874,6 +2097,7 @@ def api_update_run(session_token: Optional[str] = Cookie(None)):
                                     exit_code = json.loads(raw_wait).get("StatusCode", 1) if st_wait == 200 else 1
                                     if exit_code == 0:
                                         logger.info("Host-Clean-Install-Update entkoppelt gestartet. Container wird sauber neu gebaut.")
+                                        _write_update_status(cwd, "running", 58, "Host-Update gestartet – Container wird neu gebaut...", target_version=latest_version)
                                         return
                                     logger.warning(f"Host-nsenter-Update fehlgeschlagen (rc={exit_code}), nutze In-Container-Fallback...")
                     except Exception as ex:
@@ -1887,8 +2111,9 @@ def api_update_run(session_token: Optional[str] = Cookie(None)):
 
                 # Sekundärer Fallback (nicht-privilegierter Container / Docker Desktop): /app sauber durch Staging ersetzen
                 logger.info("Führe In-Container-Clean-Replace durch...")
+                _write_update_status(cwd, "running", 65, "Ersetze Programmdateien im Container...", target_version=latest_version)
                 for entry in os.listdir(cwd):
-                    if entry == ".update_staging":
+                    if entry in (".update_staging", UPDATE_STATUS_FILE):
                         continue
                     target = os.path.join(cwd, entry)
                     try:
@@ -1901,10 +2126,12 @@ def api_update_run(session_token: Optional[str] = Cookie(None)):
                 for entry in os.listdir(staging_dir):
                     shutil.move(os.path.join(staging_dir, entry), os.path.join(cwd, entry))
                 shutil.rmtree(staging_dir, ignore_errors=True)
+                _write_update_status(cwd, "running", 80, "Installiere Python-Abhängigkeiten...", target_version=latest_version)
                 try:
                     subprocess.run([sys.executable, "-m", "pip", "install", "--no-cache-dir", "-r", "requirements.txt"], cwd=cwd, check=True)
                 except Exception as e:
                     logger.error(f"Fehler beim Installieren der Abhängigkeiten im Container: {e}")
+                _write_update_status(cwd, "restarting", 92, "Starte Container neu...", target_version=latest_version)
                 time.sleep(1)
                 restarted = False
                 try:
@@ -1920,6 +2147,7 @@ def api_update_run(session_token: Optional[str] = Cookie(None)):
 
             elif platform.system() == "Windows":
                 logger.info("Windows Installation erkannt. Starte entkoppeltes Clean-Install-Update-Skript...")
+                _write_update_status(cwd, "restarting", 65, "Tausche Programmdateien und installiere Abhängigkeiten (Server startet gleich neu)...", target_version=latest_version)
                 bat_start = os.path.join(cwd, "start_alarm_durchsage.bat")
                 vbs_start = os.path.join(cwd, "start_alarm_durchsage.vbs")
                 script_path = os.path.abspath(__file__)
@@ -1930,16 +2158,23 @@ def api_update_run(session_token: Optional[str] = Cookie(None)):
                 else:
                     restart_cmd = f'powershell -WindowStyle Hidden -Command "Start-Process \'{sys.executable}\' -ArgumentList \'\"{script_path}\"\' -WorkingDirectory \'{cwd}\' -WindowStyle Hidden"'
 
+                status_file_win = os.path.join(cwd, UPDATE_STATUS_FILE)
                 temp_dir = tempfile.gettempdir()
                 update_bat = os.path.join(temp_dir, "alarm_durchsage_update_restart.bat")
                 with open(update_bat, "w", encoding="utf-8", newline="") as bf:
                     bf.write("@echo off\r\n")
                     bf.write("ping 127.0.0.1 -n 4 >nul\r\n")
-                    bf.write(f'robocopy "{staging_dir}" "{cwd}" /E /MIR /R:3 /W:2 /XD python-embed .venv tts_models /XF ffmpeg.exe ffprobe.exe start_alarm_durchsage.bat start_alarm_durchsage.vbs install.log >nul 2>&1\r\n')
+                    bf.write(f'robocopy "{staging_dir}" "{cwd}" /E /MIR /R:3 /W:2 /XD python-embed .venv tts_models /XF ffmpeg.exe ffprobe.exe start_alarm_durchsage.bat start_alarm_durchsage.vbs install.log update_status.json >nul 2>&1\r\n')
+                    bf.write("if errorlevel 8 goto win_upd_err\r\n")
                     bf.write(f'rmdir /s /q "{staging_dir}" >nul 2>&1\r\n')
                     bf.write(f'cd /d "{cwd}"\r\n')
                     bf.write(f'"{sys.executable}" -m pip install -r requirements.txt\r\n')
                     bf.write(f"{restart_cmd}\r\n")
+                    bf.write("goto win_upd_done\r\n")
+                    bf.write(":win_upd_err\r\n")
+                    bf.write(f'powershell -NoProfile -Command "$p = \'{status_file_win}\'; $d = @{{ state=\'error\'; percent=0; step=\'Dateitausch fehlgeschlagen (robocopy).\'; target_version=\'{latest_version}\'; error=\'Mindestens eine Datei konnte nicht ersetzt werden (evtl. Virenscanner oder Dateisperre).\'; logs=@(\'FEHLER: robocopy meldete Fehlercode >= 8\') }}; [System.IO.File]::WriteAllText($p, ($d | ConvertTo-Json -Depth 5), (New-Object System.Text.UTF8Encoding $false))"\r\n')
+                    bf.write(f"{restart_cmd}\r\n")
+                    bf.write(":win_upd_done\r\n")
                     bf.write('(goto) 2>nul & del /f /q "%~f0"\r\n')
 
                 DETACHED_PROCESS = getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
@@ -1958,6 +2193,7 @@ def api_update_run(session_token: Optional[str] = Cookie(None)):
                 import shlex
                 is_macos = (platform.system() == "Darwin")
                 logger.info(f"Native {'macOS' if is_macos else 'Linux'} Installation erkannt. Starte entkoppeltes Clean-Install-Update...")
+                _write_update_status(cwd, "restarting", 75, "Tausche Programmdateien und starte Server neu...", target_version=latest_version)
                 update_sh_path = "/tmp/alarm_durchsage_update.sh"
                 q_cwd = shlex.quote(cwd)
                 q_staging = shlex.quote(staging_dir)
@@ -1992,7 +2228,7 @@ def api_update_run(session_token: Optional[str] = Cookie(None)):
                     + stop_agent_cmd +
                     'for entry in "$CWD"/* "$CWD"/.*; do\n'
                     '  base="$(basename "$entry")"\n'
-                    '  case "$base" in .|..|.venv|tts_models) continue ;; esac\n'
+                    '  case "$base" in .|..|.venv|tts_models|update_status.json) continue ;; esac\n'
                     '  rm -rf "$entry"\n'
                     'done\n'
                     'shopt -s dotglob nullglob\n'
@@ -2021,11 +2257,19 @@ def api_update_run(session_token: Optional[str] = Cookie(None)):
                 os._exit(0)
         except Exception as e:
             logger.exception("Fehler beim Clean-Install-Update (laufende Installation blieb unberührt):")
+            _write_update_status(
+                cwd,
+                "error",
+                0,
+                "Update fehlgeschlagen – laufende Installation blieb unverändert.",
+                target_version=latest_version,
+                error=str(e)[:400],
+            )
             if staging_dir and os.path.exists(staging_dir):
                 shutil.rmtree(staging_dir, ignore_errors=True)
 
     threading.Thread(target=run_update, daemon=True).start()
-    return {"status": "Update gestartet"}
+    return {"status": "Update gestartet", "boot_id": SERVER_BOOT_ID}
 
 @app.post("/api/change_password", dependencies=[Depends(verify_admin_session)])
 def api_change_password(data: LoginData):
@@ -3055,6 +3299,23 @@ def _wait_for_port_free(host: str, port: int, timeout_seconds: float = 15.0):
 
 if __name__ == "__main__":
     logger.info("--- ALARM SERVER GESTARTET ---")
+    try:
+        _boot_cwd = os.path.dirname(os.path.abspath(__file__))
+        _st_boot = _read_update_status(_boot_cwd)
+        _raw_path = os.path.join(_boot_cwd, UPDATE_STATUS_FILE)
+        if os.path.exists(_raw_path):
+            with open(_raw_path, "r", encoding="utf-8") as _f:
+                _raw_st = json.load(_f)
+            if _raw_st.get("state") in ("running", "restarting") and _raw_st.get("boot_id") != SERVER_BOOT_ID:
+                _write_update_status(
+                    _boot_cwd,
+                    "done",
+                    100,
+                    "Update erfolgreich abgeschlossen!",
+                    target_version=_raw_st.get("target_version", ""),
+                )
+    except Exception:
+        pass
     
     def init_background():
         cfg = load_config()
