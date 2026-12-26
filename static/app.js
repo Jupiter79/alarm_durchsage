@@ -1608,6 +1608,17 @@ async function checkUpdate() {
             if (data.update_available) {
                 document.getElementById('update-current-version').innerText = data.current;
                 document.getElementById('update-latest-version').innerText = data.latest;
+                const notesEl = document.getElementById('update-notes-container');
+                if (notesEl) {
+                    const notesText = (data.notes || '').trim();
+                    if (notesText) {
+                        notesEl.textContent = notesText;
+                        notesEl.style.display = 'block';
+                    } else {
+                        notesEl.textContent = '';
+                        notesEl.style.display = 'none';
+                    }
+                }
                 document.getElementById('update-alert').style.display = 'block';
             }
         }

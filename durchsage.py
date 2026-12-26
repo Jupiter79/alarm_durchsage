@@ -1364,10 +1364,13 @@ def api_update_check(session_token: Optional[str] = Cookie(None)):
             local_short = local_sha[:7] if local_sha else "unknown"
 
             remote_sha = ""
+            commit_message = ""
             try:
                 resp = requests.get("https://api.github.com/repos/Jupiter79/alarm_durchsage/commits/dev", timeout=5)
                 if resp.status_code == 200:
-                    remote_sha = str(resp.json().get("sha", "") or "").strip()
+                    c_data = resp.json()
+                    remote_sha = str(c_data.get("sha", "") or "").strip()
+                    commit_message = str(c_data.get("commit", {}).get("message", "") or "").strip()
             except Exception:
                 pass
 
@@ -1400,6 +1403,7 @@ def api_update_check(session_token: Optional[str] = Cookie(None)):
                     "latest": f"dev ({remote_sha[:7]})",
                     "update_available": update_available,
                     "branch": "dev",
+                    "notes": commit_message,
                 }
 
             return {
@@ -1407,6 +1411,7 @@ def api_update_check(session_token: Optional[str] = Cookie(None)):
                 "latest": f"dev ({(remote_sha or local_sha)[:7]})",
                 "update_available": False,
                 "branch": "dev",
+                "notes": commit_message,
             }
         except Exception:
             logger.exception("Fehler beim Prüfen auf dev-Updates:")
@@ -1415,7 +1420,14 @@ def api_update_check(session_token: Optional[str] = Cookie(None)):
     try:
         resp = requests.get("https://api.github.com/repos/Jupiter79/alarm_durchsage/releases/latest", timeout=5)
         if resp.status_code == 200:
-            latest_version = resp.json().get("tag_name", current_version)
+            r_data = resp.json()
+            latest_version = r_data.get("tag_name", current_version)
+            release_name = str(r_data.get("name", "") or "").strip()
+            release_body = str(r_data.get("body", "") or "").strip()
+            if release_name and release_name != latest_version and release_body:
+                release_notes = f"{release_name}\n\n{release_body}"
+            else:
+                release_notes = release_body or release_name
             
             # Simple SemVer comparison (v1.0.1 -> (1, 0, 1))
             def parse_ver(v):
@@ -1424,7 +1436,7 @@ def api_update_check(session_token: Optional[str] = Cookie(None)):
                 
             is_newer = parse_ver(latest_version) > parse_ver(current_version)
             update_available = (is_newer and latest_version.startswith("v"))
-            return {"current": current_version, "latest": latest_version, "update_available": update_available}
+            return {"current": current_version, "latest": latest_version, "update_available": update_available, "notes": release_notes}
     except Exception as e:
         logger.exception(f"Fehler beim Prüfen auf Updates: ")
     return {"current": current_version, "latest": current_version, "update_available": False}

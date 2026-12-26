@@ -169,10 +169,11 @@
                             <h4 class="alert-heading fw-bold"><i class="fa-solid fa-download me-2"></i>Neue Version verfügbar!</h4>
                             <p class="mb-2 mb-md-0">Eine neue Version (<strong id="update-latest-version"></strong>) ist verfügbar. Aktuelle Version: <span id="update-current-version"></span>.</p>
                         </div>
-                        <button class="btn btn-info text-white fw-bold" id="btn-run-update" onclick="runUpdate()">
+                        <button class="btn btn-info text-white fw-bold flex-shrink-0" id="btn-run-update" onclick="runUpdate()">
                             <i class="fa-solid fa-arrows-rotate me-2"></i>Jetzt aktualisieren
                         </button>
                     </div>
+                    <div id="update-notes-container" class="mt-2 pt-2 border-top border-info-subtle small" style="display:none; white-space: pre-wrap; max-height: 180px; overflow-y: auto;"></div>
                 </div>
 
                 <div class="alert alert-danger mb-4 shadow-sm" id="crit-error-alert"
