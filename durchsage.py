@@ -1566,23 +1566,31 @@ def api_update_run(session_token: Optional[str] = Cookie(None)):
                 vbs_start = os.path.join(cwd, "start_alarm_durchsage.vbs")
                 script_path = os.path.abspath(__file__)
                 if os.path.exists(bat_start):
-                    restart_cmd = f'start "" /min cmd /c "{bat_start}"'
+                    restart_cmd = f'powershell -WindowStyle Hidden -Command "Start-Process cmd -ArgumentList \'/c \"\"{bat_start}\"\"\' -WindowStyle Hidden"'
                 elif os.path.exists(vbs_start):
                     restart_cmd = f'wscript "{vbs_start}"'
                 else:
-                    restart_cmd = f'start "" /min "{sys.executable}" "{script_path}"'
+                    restart_cmd = f'powershell -WindowStyle Hidden -Command "Start-Process \'{sys.executable}\' -ArgumentList \'\"{script_path}\"\' -WorkingDirectory \'{cwd}\' -WindowStyle Hidden"'
 
-                update_bat = os.path.join(cwd, "update_restart.bat")
-                with open(update_bat, "w", encoding="utf-8") as bf:
+                temp_dir = tempfile.gettempdir()
+                update_bat = os.path.join(temp_dir, "alarm_durchsage_update_restart.bat")
+                with open(update_bat, "w", encoding="utf-8", newline="") as bf:
                     bf.write("@echo off\r\n")
                     bf.write(f'cd /d "{cwd}"\r\n')
                     bf.write("ping 127.0.0.1 -n 3 >nul\r\n")
                     bf.write(f'"{sys.executable}" -m pip install -r requirements.txt\r\n')
                     bf.write(f"{restart_cmd}\r\n")
-                    bf.write('del "%~f0"\r\n')
+                    bf.write('(goto) 2>nul & del /f /q "%~f0"\r\n')
 
-                creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
-                subprocess.Popen(["cmd", "/c", update_bat], cwd=cwd, creationflags=creation_flags, close_fds=True)
+                DETACHED_PROCESS = getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
+                CREATE_NEW_PROCESS_GROUP = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+                CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+                subprocess.Popen(
+                    f'cmd.exe /c ""{update_bat}""',
+                    cwd=temp_dir,
+                    creationflags=DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW,
+                    close_fds=True,
+                )
                 time.sleep(1)
                 os._exit(0)
             else:
