@@ -451,7 +451,6 @@ footer {
     font-size: 0.75rem;
 }
 .tts-privacy-hover:hover .tts-privacy-popover,
-.tts-privacy-hover:focus-within .tts-privacy-popover,
 .tts-privacy-hover.open .tts-privacy-popover {
-    display: block;
+    display: block !important;
 }

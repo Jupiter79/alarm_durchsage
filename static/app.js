@@ -827,7 +827,7 @@ function renderConfigEditor() {
                         <div class="small text-muted mb-2">Sehr schnelle Generierung und sehr gute Sprache (<code>edge-tts</code>).</div>
                         <div class="tts-privacy-hover mt-auto" onclick="event.stopPropagation(); this.classList.toggle('open');">
                             <span class="tts-privacy-trigger"><i class="fa-solid fa-circle-info me-1"></i>Datenschutz &amp; Haftung (Info)</span>
-                            <div class="tts-privacy-popover">
+                            <div class="tts-privacy-popover" style="display:none;">
                                 <div class="fw-bold mb-1">Hinweis zur Datenverarbeitung (Extern)</div>
                                 <p class="mb-2">
                                     Die Textdaten werden zur Echtzeit-Umwandlung verschlüsselt an Server von Microsoft gesendet
