@@ -175,13 +175,16 @@ echo Verzeichnis existiert bereits. Hole neueste Updates... >> "%LOGFILE%"
 cd /d "%INSTALL_DIR%"
 echo Wechsle in Verzeichnis: %INSTALL_DIR% >> "%LOGFILE%"
 
-:: Vorhandene config.json und log.json vor dem Checkout sichern
+:: Vorhandene config.json, log.json und eigene Gongs vor dem Checkout sichern
 set "CFG_BAK=%TEMP%\alarm_install_config.bak.json"
 set "LOG_BAK=%TEMP%\alarm_install_log.bak.json"
+set "GONGS_BAK=%TEMP%\alarm_install_gongs_bak"
 if exist "%CFG_BAK%" del /f /q "%CFG_BAK%" >nul 2>&1
 if exist "%LOG_BAK%" del /f /q "%LOG_BAK%" >nul 2>&1
+if exist "%GONGS_BAK%" rmdir /s /q "%GONGS_BAK%" >nul 2>&1
 if exist "%INSTALL_DIR%\config.json" copy /y "%INSTALL_DIR%\config.json" "%CFG_BAK%" >nul 2>&1
 if exist "%INSTALL_DIR%\log.json" copy /y "%INSTALL_DIR%\log.json" "%LOG_BAK%" >nul 2>&1
+if exist "%INSTALL_DIR%\gongs" xcopy /e /i /y "%INSTALL_DIR%\gongs" "%GONGS_BAK%" >nul 2>&1
 
 git fetch --all --tags --force >> "%LOGFILE%" 2>&1
 
@@ -212,6 +215,7 @@ echo Verfuegbare Releases:
 git tag --sort=-v:refname
 if exist "%CFG_BAK%" del /f /q "%CFG_BAK%" >nul 2>&1
 if exist "%LOG_BAK%" del /f /q "%LOG_BAK%" >nul 2>&1
+if exist "%GONGS_BAK%" rmdir /s /q "%GONGS_BAK%" >nul 2>&1
 pause
 exit /b 1
 
@@ -251,6 +255,8 @@ if not "%DEV_MODE%"=="1" if not "%RESOLVED_REF%"=="" if /I not "%RESOLVED_REF%"=
 )
 if exist "%LOG_BAK%" copy /y "%LOG_BAK%" "%INSTALL_DIR%\log.json" >nul 2>&1
 if exist "%LOG_BAK%" del /f /q "%LOG_BAK%" >nul 2>&1
+if exist "%GONGS_BAK%" xcopy /e /i /y "%GONGS_BAK%" "%INSTALL_DIR%\gongs" >nul 2>&1
+if exist "%GONGS_BAK%" rmdir /s /q "%GONGS_BAK%" >nul 2>&1
 
 :after_checkout
 cd /d "%INSTALL_DIR%"

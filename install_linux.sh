@@ -323,6 +323,7 @@ resolve_target_ref() {
 checkout_repo_target() {
     local cfg_bak="/tmp/alarm_install_config.bak.$$"
     local log_bak="/tmp/alarm_install_log.bak.$$"
+    local gongs_bak="/tmp/alarm_install_gongs.bak.$$"
     local resolved_ref=""
     local is_dev_checkout=false
 
@@ -331,6 +332,11 @@ checkout_repo_target() {
     fi
     if [ -f "log.json" ]; then
         cp "log.json" "$log_bak"
+    fi
+    if [ -d "gongs" ]; then
+        rm -rf "$gongs_bak"
+        mkdir -p "$gongs_bak"
+        cp -a gongs/. "$gongs_bak/" 2>/dev/null || true
     fi
 
     git fetch --all --tags --force || true
@@ -385,6 +391,12 @@ if ref:
         cp "$log_bak" "log.json"
         rm -f "$log_bak"
     fi
+
+    if [ -d "$gongs_bak" ]; then
+        mkdir -p "gongs"
+        cp -a "$gongs_bak/." "gongs/" 2>/dev/null || true
+        rm -rf "$gongs_bak"
+    fi
 }
 
 # 3. Projektverzeichnis ermitteln
@@ -420,6 +432,14 @@ echo ">>> [4/6] Bereite Konfiguration und Logs vor..."
 [ -f system.log ] || touch system.log
 [ -f log.json ] || touch log.json
 echo "NETWORK_MANAGEMENT_DISABLED=$KEEP_NETWORK" > .env
+if [ "$IS_DIETPI" = true ]; then
+    INSTALL_TYPE="dietpi_docker"
+elif [ "$IS_PODMAN" = true ]; then
+    INSTALL_TYPE="linux_podman"
+else
+    INSTALL_TYPE="linux_docker"
+fi
+echo "INSTALL_TYPE=$INSTALL_TYPE" >> .env
 
 # Audio-Konfiguration ermitteln
 if [ -e /dev/snd ]; then

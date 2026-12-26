@@ -27,6 +27,7 @@ services:
       - XDG_RUNTIME_DIR=/tmp/runtime-root
       - SDL_AUDIODRIVER=${SDL_AUDIODRIVER:-alsa}
       - NETWORK_MANAGEMENT_DISABLED=${NETWORK_MANAGEMENT_DISABLED:-false}
+      - INSTALL_TYPE=${INSTALL_TYPE:-}
       - PULSE_SERVER=${PULSE_SERVER}
     volumes:
       - "${AUDIO_DEVICE_MOUNT:-/dev/snd:/dev/snd}"

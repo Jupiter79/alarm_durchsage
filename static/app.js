@@ -1050,6 +1050,19 @@ function renderConfigEditor() {
     html += createInput('Webhook URL', 'webhook.url', currentConfig.webhook?.url || '', 'url', 'Diese URL wird 1x aufgerufen (GET), sobald eine Alarmierung (Einsatz oder Probe) stattfindet. Nützlich für Smart-Home Anbindungen.');
     html += '</div>';
 
+    // Anonyme Nutzungsstatistiken (Opt-Out)
+    const telemetryEnabled = currentConfig.telemetry?.enabled !== false;
+    html += '<div class="config-group"><h5 class="text-primary mb-3">📊 Anonyme Nutzungsstatistiken</h5>';
+    html += '<p class="text-muted small">Alle 15 Minuten werden ausschließlich anonyme technische Angaben an <strong>ff-spittal.at</strong> gesendet (Programmversion, Betriebssystem, Installationsart, gewählte Sprach-Engine und Stimme, Alarmmodus sowie anonyme Kennzahlen wie Anzahl der Gongs/Wiederholungen und ob Webhook oder Wake on LAN aktiv sind). Das hilft bei der Weiterentwicklung und Fehlersuche.</p>';
+    html += `
+        <div class="form-check form-switch mb-2">
+            <input class="form-check-input" type="checkbox" role="switch" id="telemetry-enabled" data-path="telemetry.enabled" ${telemetryEnabled ? 'checked' : ''}>
+            <label class="form-check-label fw-semibold" for="telemetry-enabled">Anonyme Nutzungsstatistiken senden</label>
+        </div>
+        <div class="form-text text-muted">Es werden <strong>niemals</strong> Zugangsdaten, Einsatztexte, Adressen, Namen, Webhook-URLs, MAC-Adressen oder IP-Adressen übertragen oder gespeichert. Du kannst diese Funktion hier jederzeit deaktivieren.</div>
+    `;
+    html += '</div>';
+
     // Wake on LAN (eigene Überschrift ganz unten)
     html += '<div class="config-group"><h5 class="text-primary mb-3">⚡ Wake on LAN</h5>';
     html += '<p class="text-muted small">Weckt konfigurierte Computer im lokalen Netzwerk (z. B. Einsatz-Monitor oder PC in der Funkfixstation) bei einem Alarm automatisch per Magic Packet auf.</p>';

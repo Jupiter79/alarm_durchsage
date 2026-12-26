@@ -25,6 +25,7 @@ import wave
 import importlib
 import inspect
 import tempfile
+import uuid
 import uvicorn
 from pydub import AudioSegment
 import pygame
@@ -49,6 +50,9 @@ DEFAULT_LOCAL_SENTENCE_SILENCE = 0.4
 DEFAULT_LOCAL_NOISE_SCALE = 0.667
 DEFAULT_LOCAL_NOISE_W_SCALE = 0.8
 DEFAULT_LOCAL_NORMALIZE_AUDIO = True
+TELEMETRY_URL = "https://ff-spittal.at/intern/durchsage_stats/api.php"
+TELEMETRY_INTERVAL_SECONDS = 900  # alle 15 Minuten
+SERVER_START_TIME = time.time()
 VALID_PIPER_VOICES = [
     "de_DE-thorsten-medium",
     "de_DE-thorsten-high",
@@ -118,7 +122,8 @@ def load_config():
                 }
             },
             "webhook": {"url": ""},
-            "wake_on_lan": {"macs": "", "port": 9}
+            "wake_on_lan": {"macs": "", "port": 9},
+            "telemetry": {"enabled": True, "instance_id": str(uuid.uuid4())}
         }
         with open(CONFIG_FILE, "w", encoding="utf-8") as f:
             json.dump(default_cfg, f, indent=4, ensure_ascii=False)
@@ -188,6 +193,20 @@ def load_config():
     if "rate" not in audio:
         audio["rate"] = audio["external_rate"] if audio["tts_mode"] == "external" else audio["local_rate"]
         config_changed = True
+
+    if "telemetry" not in c or not isinstance(c["telemetry"], dict):
+        c["telemetry"] = {"enabled": True, "instance_id": str(uuid.uuid4())}
+        config_changed = True
+    else:
+        if "enabled" not in c["telemetry"]:
+            c["telemetry"]["enabled"] = True
+            config_changed = True
+        raw_iid = str(c["telemetry"].get("instance_id") or "").strip()
+        try:
+            uuid.UUID(raw_iid)
+        except Exception:
+            c["telemetry"]["instance_id"] = str(uuid.uuid4())
+            config_changed = True
 
     if "version" not in c:
         try:
@@ -1441,133 +1460,447 @@ def api_update_check(session_token: Optional[str] = Cookie(None)):
         logger.exception(f"Fehler beim Prüfen auf Updates: ")
     return {"current": current_version, "latest": current_version, "update_available": False}
 
+def _detect_install_type(cwd: str) -> str:
+    env_type = str(os.environ.get("INSTALL_TYPE", "") or "").strip().lower()
+    if not env_type:
+        env_path = os.path.join(cwd, ".env")
+        if os.path.exists(env_path):
+            try:
+                with open(env_path, "r", encoding="utf-8", errors="ignore") as f:
+                    for line in f:
+                        if line.strip().startswith("INSTALL_TYPE="):
+                            env_type = line.split("=", 1)[1].strip().strip('"').strip("'").lower()
+                            break
+            except Exception:
+                pass
+    if env_type:
+        return re.sub(r"[^a-z0-9_-]", "", env_type)[:32] or "unknown"
+    if os.path.exists("/run/.containerenv"):
+        return "linux_podman"
+    if os.path.exists("/.dockerenv"):
+        return "linux_docker"
+    sys_name = platform.system()
+    if sys_name == "Windows":
+        return "windows_portable" if "python-embed" in str(sys.executable or "").lower() else "windows_native"
+    if sys_name == "Linux":
+        return "linux_native"
+    if sys_name == "Darwin":
+        return "macos"
+    return "other"
+
+
+def _build_telemetry_payload(cfg_live: dict) -> dict:
+    cwd = os.path.dirname(os.path.abspath(__file__))
+    audio = cfg_live.get("audio", {}) if isinstance(cfg_live.get("audio"), dict) else {}
+    ui = cfg_live.get("ui", {}) if isinstance(cfg_live.get("ui"), dict) else {}
+    creds = cfg_live.get("credentials", {}) if isinstance(cfg_live.get("credentials"), dict) else {}
+    webhook = cfg_live.get("webhook", {}) if isinstance(cfg_live.get("webhook"), dict) else {}
+    wol = cfg_live.get("wake_on_lan", {}) if isinstance(cfg_live.get("wake_on_lan"), dict) else {}
+    tel = cfg_live.get("telemetry", {}) if isinstance(cfg_live.get("telemetry"), dict) else {}
+    repeats = cfg_live.get("repeatAlert", [])
+    gongs = cfg_live.get("gongs", [])
+
+    branch = _get_git_branch(cwd)
+    channel = "dev" if branch == "dev" else "release"
+    raw_voice = str(audio.get("voice", "") or "").strip()
+    safe_voice = re.sub(r"[^A-Za-z0-9._-]", "", raw_voice)[:64]
+    raw_rate = str(audio.get("rate", "") or "").strip()
+    safe_rate = re.sub(r"[^A-Za-z0-9+%-]", "", raw_rate)[:16]
+    alarm_mode = str(ui.get("alarm_mode", "full") or "full").strip().lower()
+    if alarm_mode not in ("full", "gong_only", "speech_only", "mute"):
+        alarm_mode = "full"
+    tts_mode = str(audio.get("tts_mode", "local") or "local").strip().lower()
+    if tts_mode not in ("external", "local"):
+        tts_mode = "local"
+
+    return {
+        "instance_id": str(tel.get("instance_id", "") or "").strip(),
+        "version": str(cfg_live.get("version", "unknown") or "unknown")[:32],
+        "channel": channel,
+        "os": platform.system().lower()[:24],
+        "arch": platform.machine().lower()[:24],
+        "install_type": _detect_install_type(cwd),
+        "python_version": platform.python_version()[:16],
+        "tts_mode": tts_mode,
+        "tts_mode_selected": bool(audio.get("tts_mode_selected", False)),
+        "tts_voice": safe_voice,
+        "tts_rate": safe_rate,
+        "alarm_mode": alarm_mode,
+        "gain_db": _clamp_float(audio.get("gain_db", 9), 9.0, -30.0, 40.0),
+        "gong_pause_sec": _clamp_float(audio.get("gong_pause_sec", 1), 1.0, 0.0, 30.0),
+        "gong_count": len(gongs) if isinstance(gongs, list) else 0,
+        "repeat_count": len(repeats) if isinstance(repeats, list) else 0,
+        "has_credentials": bool(str(creds.get("username", "") or "").strip() and str(creds.get("password", "") or "").strip()),
+        "has_webhook": bool(str(webhook.get("url", "") or "").strip()),
+        "has_wol": bool(str(wol.get("macs", "") or "").strip()),
+        "has_custom_output_device": bool(str(audio.get("output_device", "") or "").strip()),
+        "password_changed": bool(ui.get("password_changed", False)),
+        "network_management_enabled": os.environ.get("NETWORK_MANAGEMENT_DISABLED", "false").lower() != "true",
+        "local_normalize_audio": bool(audio.get("local_normalize_audio", DEFAULT_LOCAL_NORMALIZE_AUDIO)),
+        "local_sentence_silence": _clamp_float(audio.get("local_sentence_silence", DEFAULT_LOCAL_SENTENCE_SILENCE), DEFAULT_LOCAL_SENTENCE_SILENCE, 0.0, 5.0),
+        "uptime_hours": round(max(0.0, (time.time() - SERVER_START_TIME) / 3600.0), 2),
+    }
+
+
+def send_telemetry_heartbeat(cfg_override: Optional[dict] = None) -> bool:
+    try:
+        cfg_live = cfg_override if isinstance(cfg_override, dict) else load_config()
+        tel = cfg_live.get("telemetry", {})
+        if not isinstance(tel, dict) or not bool(tel.get("enabled", True)):
+            return False
+        if not tel.get("instance_id"):
+            return False
+        payload = _build_telemetry_payload(cfg_live)
+        resp = requests.post(
+            TELEMETRY_URL,
+            json=payload,
+            timeout=10,
+            headers={"Content-Type": "application/json"},
+        )
+        return resp.status_code == 200
+    except Exception as e:
+        logger.debug(f"Telemetrie-Heartbeat übersprungen: {e}")
+        return False
+
+
+def telemetry_loop():
+    time.sleep(15)
+    while True:
+        send_telemetry_heartbeat()
+        time.sleep(TELEMETRY_INTERVAL_SECONDS)
+
+
+def _resolve_latest_release_tag(cwd: str) -> str:
+    try:
+        resp = requests.get("https://api.github.com/repos/Jupiter79/alarm_durchsage/releases/latest", timeout=15)
+        if resp.status_code == 200:
+            tag = str(resp.json().get("tag_name") or "").strip()
+            if tag:
+                return tag
+        else:
+            logger.warning(f"GitHub Release-Abfrage lieferte HTTP {resp.status_code}, prüfe Git-Tags als Fallback...")
+    except Exception as req_err:
+        logger.warning(f"GitHub Release-Abfrage fehlgeschlagen ({req_err}), prüfe Git-Tags als Fallback...")
+
+    # Fallback: neuester SemVer-Tag vom Remote
+    try:
+        ls_out = subprocess.check_output(
+            ["git", "-c", "safe.directory=*", "ls-remote", "--tags", "--refs", "https://github.com/Jupiter79/alarm_durchsage.git"],
+            cwd=cwd,
+            text=True,
+            stderr=subprocess.DEVNULL,
+            timeout=15,
+        ).splitlines()
+        tags = []
+        for line in ls_out:
+            parts = line.split("\t")
+            if len(parts) == 2 and parts[1].startswith("refs/tags/"):
+                tags.append(parts[1].replace("refs/tags/", "").strip())
+        def _ver_key(v):
+            nums = re.findall(r"\d+", v)
+            return tuple(int(n) for n in nums[:4]) if nums else (0,)
+        if tags:
+            tags.sort(key=_ver_key, reverse=True)
+            logger.info(f"Verwende neuesten Remote-Git-Tag als Release-Fallback: {tags[0]}")
+            return tags[0]
+    except Exception:
+        pass
+
+    # Sekundärer Fallback: lokaler Git-Tag
+    try:
+        tag_out = subprocess.check_output(
+            ["git", "-c", "safe.directory=*", "tag", "--sort=-v:refname"],
+            cwd=cwd,
+            text=True,
+            stderr=subprocess.DEVNULL,
+            timeout=10,
+        ).splitlines()
+        for t in tag_out:
+            t = t.strip()
+            if t:
+                logger.info(f"Verwende neuesten lokalen Git-Tag als Release-Fallback: {t}")
+                return t
+    except Exception:
+        pass
+
+    raise RuntimeError("Konnte keine aktuelle Release-Version ermitteln.")
+
+
+def _prepare_clean_update_staging(cwd: str, staging_dir: str, is_dev_branch: bool) -> str:
+    if os.path.exists(staging_dir):
+        shutil.rmtree(staging_dir, ignore_errors=True)
+
+    repo_url = "https://github.com/Jupiter79/alarm_durchsage.git"
+    logger.info(f"Erstelle saubere Neu-Installation im Staging-Ordner: {staging_dir}")
+    subprocess.run(
+        ["git", "-c", "safe.directory=*", "clone", repo_url, staging_dir],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=180,
+    )
+
+    def run_staging_git(args):
+        subprocess.run(
+            ["git", "-c", "safe.directory=*"] + args,
+            check=True,
+            cwd=staging_dir,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+
+    if is_dev_branch:
+        run_staging_git(["fetch", "origin", "dev"])
+        run_staging_git(["checkout", "dev"])
+        run_staging_git(["reset", "--hard", "origin/dev"])
+        short_sha = subprocess.check_output(
+            ["git", "-c", "safe.directory=*", "rev-parse", "--short", "HEAD"],
+            cwd=staging_dir,
+            text=True,
+            stderr=subprocess.DEVNULL,
+            timeout=10,
+        ).strip()
+        resolved_version = f"dev-{short_sha}" if short_sha else "dev"
+    else:
+        target_tag = _resolve_latest_release_tag(cwd)
+        run_staging_git(["fetch", "--tags", "--force"])
+        run_staging_git(["checkout", target_tag])
+        resolved_version = target_tag
+
+    # Integritätsprüfung vor dem Ersetzen der Live-Installation
+    required_files = [
+        "durchsage.py",
+        "requirements.txt",
+        os.path.join("static", "app.js"),
+        os.path.join("static", "index.html"),
+    ]
+    for rel in required_files:
+        if not os.path.exists(os.path.join(staging_dir, rel)):
+            raise RuntimeError(f"Unvollständiger Update-Download: '{rel}' fehlt im Staging-Ordner.")
+
+    return resolved_version
+
+
+def _copy_user_data_to_staging(src_dir: str, staging_dir: str, memory_cfg: Optional[dict], memory_log: Any, new_version: Optional[str]):
+    # 1. config.json übernehmen (mit neuer Version)
+    target_cfg = os.path.join(staging_dir, CONFIG_FILE)
+    if isinstance(memory_cfg, dict):
+        cfg_out = json.loads(json.dumps(memory_cfg))
+        if new_version:
+            cfg_out["version"] = new_version
+        with open(target_cfg, "w", encoding="utf-8") as f:
+            json.dump(cfg_out, f, indent=4, ensure_ascii=False)
+    elif os.path.exists(os.path.join(src_dir, CONFIG_FILE)):
+        shutil.copy2(os.path.join(src_dir, CONFIG_FILE), target_cfg)
+
+    # 2. log.json übernehmen
+    target_log = os.path.join(staging_dir, "log.json")
+    if memory_log is not None:
+        with open(target_log, "w", encoding="utf-8") as f:
+            json.dump(memory_log, f, indent=4, ensure_ascii=False)
+    elif os.path.exists(os.path.join(src_dir, "log.json")) and os.path.isfile(os.path.join(src_dir, "log.json")):
+        shutil.copy2(os.path.join(src_dir, "log.json"), target_log)
+
+    # 3. Eigene / angepasste Gongs vollständig übernehmen (neue Default-Gongs bleiben erhalten)
+    src_gongs = os.path.join(src_dir, "gongs")
+    dst_gongs = os.path.join(staging_dir, "gongs")
+    if os.path.isdir(src_gongs):
+        os.makedirs(dst_gongs, exist_ok=True)
+        for entry in os.listdir(src_gongs):
+            sp = os.path.join(src_gongs, entry)
+            dp = os.path.join(dst_gongs, entry)
+            if os.path.isfile(sp):
+                shutil.copy2(sp, dp)
+
+    # 4. Logs, Piper-Sprachmodelle und .env übernehmen
+    for name in os.listdir(src_dir):
+        sp = os.path.join(src_dir, name)
+        dp = os.path.join(staging_dir, name)
+        if not os.path.isfile(sp):
+            continue
+        if (
+            name == "system.log"
+            or name.startswith("system.log.")
+            or name.endswith(".onnx")
+            or name.endswith(".onnx.json")
+            or name == ".env"
+        ):
+            shutil.copy2(sp, dp)
+
+    # 5. .gitignore absichern (log.json / system.log niemals tracken)
+    gitignore_path = os.path.join(staging_dir, ".gitignore")
+    ignore_content = ""
+    if os.path.exists(gitignore_path):
+        with open(gitignore_path, "r", encoding="utf-8", errors="ignore") as f:
+            ignore_content = f.read()
+    additions = []
+    if "log.json" not in ignore_content:
+        additions.append("log.json")
+    if "system.log" not in ignore_content:
+        additions.append("system.log")
+    if additions:
+        with open(gitignore_path, "a", encoding="utf-8") as f:
+            f.write("\n" + "\n".join(additions) + "\n")
+
+    # log.json im Staging aus dem Git-Index nehmen
+    subprocess.run(
+        ["git", "-c", "safe.directory=*", "rm", "--cached", "log.json"],
+        cwd=staging_dir,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+
 @app.post("/api/update_run")
 def api_update_run(session_token: Optional[str] = Cookie(None)):
     if session_token not in active_sessions or active_sessions.get(session_token) != "admin":
         raise HTTPException(status_code=401, detail="Unauthorized (Admin only)")
-    
+
     def run_update():
-        logger.info("Starte Update-Prozess...")
+        logger.info("Starte Clean-Install-Update-Prozess...")
+        cwd = os.path.dirname(os.path.abspath(__file__))
+        staging_dir = ""
         try:
-            cwd = os.path.dirname(os.path.abspath(__file__))
-            
-            # Sichern in Memory und als Datei
+            # Benutzerdaten in Memory sichern
             memory_cfg = None
             memory_log = None
             try:
                 memory_cfg = load_config()
-                if os.path.exists(os.path.join(cwd, "log.json")):
-                    with open(os.path.join(cwd, "log.json"), "r", encoding="utf-8") as f:
+            except Exception as e:
+                logger.warning(f"Konnte config.json nicht in Memory laden: {e}")
+            try:
+                log_path = os.path.join(cwd, "log.json")
+                if os.path.isfile(log_path):
+                    with open(log_path, "r", encoding="utf-8") as f:
                         memory_log = json.load(f)
-            except Exception:
-                pass
-
-            if os.path.exists(os.path.join(cwd, CONFIG_FILE)):
-                shutil.copy(os.path.join(cwd, CONFIG_FILE), os.path.join(cwd, CONFIG_FILE + ".bak"))
-            if os.path.exists(os.path.join(cwd, "log.json")):
-                shutil.copy(os.path.join(cwd, "log.json"), os.path.join(cwd, "log.json.bak"))
-                
-            # Auf Linux/Docker kann es zu 'dubious ownership' Fehlern kommen, wenn der Owner abweicht.
-            # Um dies zuverlässig für diesen Aufruf zu beheben, nutzen wir -c safe.directory=*
-            def run_git(args, **kwargs):
-                try:
-                    subprocess.run(["git", "-c", "safe.directory=*"] + args, check=True, cwd=cwd, capture_output=True, text=True, **kwargs)
-                except subprocess.CalledProcessError as e:
-                    logger.error(f"Git Kommando fehlgeschlagen: {e.cmd}\nStderr: {e.stderr}")
-                    raise
+            except Exception as e:
+                logger.warning(f"Konnte log.json nicht in Memory laden: {e}")
 
             is_dev_branch = (_get_git_branch(cwd) == "dev")
-            latest_version = None
-
-            if is_dev_branch:
-                run_git(["fetch", "origin", "dev"])
-                run_git(["reset", "--hard", "origin/dev"])
-                subprocess.run(["git", "-c", "safe.directory=*", "rm", "--cached", "log.json"], cwd=cwd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                try:
-                    new_short = subprocess.check_output(
-                        ["git", "-c", "safe.directory=*", "rev-parse", "--short", "HEAD"],
-                        cwd=cwd,
-                        text=True,
-                        stderr=subprocess.DEVNULL,
-                        timeout=5,
-                    ).strip()
-                    if new_short:
-                        latest_version = f"dev-{new_short}"
-                except Exception:
-                    pass
-            else:
-                run_git(["fetch", "--tags", "--force"])
-
-                try:
-                    resp = requests.get("https://api.github.com/repos/Jupiter79/alarm_durchsage/releases/latest", timeout=15)
-                    if resp.status_code == 200:
-                        latest_version = str(resp.json().get("tag_name") or "").strip() or None
-                    else:
-                        logger.warning(f"GitHub Release-Abfrage lieferte HTTP {resp.status_code}, prüfe lokales Tag als Fallback...")
-                except Exception as req_err:
-                    logger.warning(f"GitHub Release-Abfrage fehlgeschlagen ({req_err}), prüfe lokales Tag als Fallback...")
-
-                if not latest_version:
-                    try:
-                        tag_out = subprocess.check_output(
-                            ["git", "-c", "safe.directory=*", "tag", "--sort=-v:refname"],
-                            cwd=cwd,
-                            text=True,
-                            stderr=subprocess.DEVNULL,
-                            timeout=10,
-                        ).splitlines()
-                        for t in tag_out:
-                            t = t.strip()
-                            if t:
-                                latest_version = t
-                                logger.info(f"Verwende neuesten Git-Tag als Release-Fallback: {latest_version}")
-                                break
-                    except Exception:
-                        pass
-
-                if not latest_version:
-                    raise RuntimeError("Konnte keine aktuelle Release-Version ermitteln.")
-
-                run_git(["reset", "--hard"])
-                run_git(["checkout", latest_version])
-
-                # Sicherstellen, dass log nicht getrackt wird
-                subprocess.run(["git", "-c", "safe.directory=*", "rm", "--cached", "log.json"], cwd=cwd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            
-            # Wiederherstellen aus Memory (100% sicher gegen Datei-Wipe)
-            if memory_cfg:
-                if latest_version:
-                    memory_cfg["version"] = latest_version
-                save_config(memory_cfg)
-            elif os.path.exists(os.path.join(cwd, CONFIG_FILE + ".bak")):
-                shutil.copy(os.path.join(cwd, CONFIG_FILE + ".bak"), os.path.join(cwd, CONFIG_FILE))
-                if latest_version:
-                    try:
-                        c = load_config()
-                        c["version"] = latest_version
-                        save_config(c)
-                    except Exception:
-                        pass
-                
-            if memory_log:
-                with open(os.path.join(cwd, "log.json"), "w", encoding="utf-8") as f:
-                    json.dump(memory_log, f, indent=4, ensure_ascii=False)
-            elif os.path.exists(os.path.join(cwd, "log.json.bak")):
-                shutil.copy(os.path.join(cwd, "log.json.bak"), os.path.join(cwd, "log.json"))
-
-            # Sicherstellen, dass gitignore existiert und Logs enthält
-            gitignore_path = os.path.join(cwd, ".gitignore")
-            ignore_content = ""
-            if os.path.exists(gitignore_path):
-                with open(gitignore_path, "r") as f:
-                    ignore_content = f.read()
-            if "log.json" not in ignore_content:
-                with open(gitignore_path, "a") as f:
-                    f.write("\nlog.json\nsystem.log\n")
-            
             is_docker = os.path.exists("/.dockerenv") or os.path.exists("/run/.containerenv")
+
             if is_docker:
-                logger.info("Container-Installation erkannt. Installiere Abhängigkeiten und starte Container neu...")
+                staging_dir = os.path.join(cwd, ".update_staging")
+            else:
+                staging_dir = os.path.join(tempfile.gettempdir(), f"alarm_update_staging_{os.getpid()}")
+
+            latest_version = _prepare_clean_update_staging(cwd, staging_dir, is_dev_branch)
+            _copy_user_data_to_staging(cwd, staging_dir, memory_cfg, memory_log, latest_version)
+            logger.info(f"Staging-Version '{latest_version}' vollständig vorbereitet inkl. aller Benutzerdaten & Gongs.")
+
+            if is_docker:
+                import shlex
+                logger.info("Container-Installation erkannt. Führe sauberen Verzeichnis-Tausch & Container-Neubau durch...")
+                meta = _inspect_current_container()
+                cid = meta.get("container_id", "")
+                img_id = meta.get("image_id", "")
+                host_dir = meta.get("host_install_dir", "")
+
+                # Primärpfad: Host-Helper via docker.sock + nsenter + systemd-run (atomarer Swap mit Rollback + Compose rebuild)
+                if img_id and host_dir:
+                    q_host_dir = shlex.quote(host_dir)
+                    q_new_dir = shlex.quote(f"{host_dir}_update_new")
+                    q_old_dir = shlex.quote(f"{host_dir}_update_old")
+                    q_staging = shlex.quote(f"{host_dir}/.update_staging")
+                    q_cid = shlex.quote(cid)
+                    update_sh = (
+                        "#!/bin/bash\n"
+                        "set -u\n"
+                        f"HOST_DIR={q_host_dir}\n"
+                        f"NEW_DIR={q_new_dir}\n"
+                        f"OLD_DIR={q_old_dir}\n"
+                        f"STAGING={q_staging}\n"
+                        "sleep 2\n"
+                        'if [ ! -d "$STAGING" ]; then echo "Staging fehlt: $STAGING"; exit 1; fi\n'
+                        'rm -rf "$NEW_DIR" "$OLD_DIR"\n'
+                        'mv "$STAGING" "$NEW_DIR" || exit 1\n'
+                        'if [ -f "$HOST_DIR/system.log" ]; then cp -f "$HOST_DIR/system.log" "$NEW_DIR/system.log" 2>/dev/null || true; fi\n'
+                        'mv "$HOST_DIR" "$OLD_DIR" || { mv "$NEW_DIR" "$STAGING" 2>/dev/null || true; exit 1; }\n'
+                        'mv "$NEW_DIR" "$HOST_DIR" || { mv "$OLD_DIR" "$HOST_DIR"; exit 1; }\n'
+                        'cd "$HOST_DIR" || { rm -rf "$HOST_DIR"; mv "$OLD_DIR" "$HOST_DIR"; exit 1; }\n'
+                        'if docker compose version >/dev/null 2>&1; then COMPOSE="docker compose"; '
+                        'elif command -v docker-compose >/dev/null 2>&1; then COMPOSE="docker-compose"; '
+                        'elif command -v podman-compose >/dev/null 2>&1; then COMPOSE="podman-compose"; '
+                        'else COMPOSE="docker compose"; fi\n'
+                        'if $COMPOSE --profile pi up -d --build; then\n'
+                        '  rm -rf "$OLD_DIR"\n'
+                        '  echo "Clean-Install-Update erfolgreich abgeschlossen."\n'
+                        'else\n'
+                        '  echo "Compose-Neustart fehlgeschlagen, führe Rollback aus..."\n'
+                        '  cd /tmp\n'
+                        '  rm -rf "$HOST_DIR"\n'
+                        '  mv "$OLD_DIR" "$HOST_DIR"\n'
+                        '  cd "$HOST_DIR" && ($COMPOSE --profile pi up -d || docker restart ' + q_cid + ' || true)\n'
+                        '  exit 1\n'
+                        'fi\n'
+                    )
+                    import base64
+                    b64_script = base64.b64encode(update_sh.encode("utf-8")).decode("ascii")
+                    host_cmd = (
+                        f"echo '{b64_script}' | base64 -d > /tmp/alarm_durchsage_update.sh && "
+                        "chmod 755 /tmp/alarm_durchsage_update.sh && "
+                        "if command -v systemd-run >/dev/null 2>&1; then "
+                        "  systemd-run --unit=\"alarmdurchsage-update-$(date +%s)\" --collect /bin/bash /tmp/alarm_durchsage_update.sh; "
+                        "else "
+                        "  if [ -w /sys/fs/cgroup/cgroup.procs ]; then echo $$ > /sys/fs/cgroup/cgroup.procs 2>/dev/null || true; fi; "
+                        "  nohup /bin/bash /tmp/alarm_durchsage_update.sh </dev/null >/tmp/alarmdurchsage_update.log 2>&1 & "
+                        "fi"
+                    )
+                    helper_id = ""
+                    try:
+                        st, raw = _docker_sock_request(
+                            "POST",
+                            "/containers/create",
+                            {
+                                "Image": img_id,
+                                "Cmd": [
+                                    "nsenter", "-t", "1", "-m", "-u", "-i", "-n", "-p", "--",
+                                    "/bin/sh", "-c", host_cmd,
+                                ],
+                                "HostConfig": {
+                                    "Privileged": True,
+                                    "PidMode": "host",
+                                },
+                            },
+                            timeout=15,
+                        )
+                        if st in (200, 201):
+                            helper_id = json.loads(raw).get("Id", "")
+                            if helper_id:
+                                st_start, _ = _docker_sock_request("POST", f"/containers/{helper_id}/start", timeout=15)
+                                if st_start in (200, 204):
+                                    st_wait, raw_wait = _docker_sock_request("POST", f"/containers/{helper_id}/wait", timeout=30)
+                                    exit_code = json.loads(raw_wait).get("StatusCode", 1) if st_wait == 200 else 1
+                                    if exit_code == 0:
+                                        logger.info("Host-Clean-Install-Update entkoppelt gestartet. Container wird sauber neu gebaut.")
+                                        return
+                                    logger.warning(f"Host-nsenter-Update fehlgeschlagen (rc={exit_code}), nutze In-Container-Fallback...")
+                    except Exception as ex:
+                        logger.warning(f"Host-nsenter-Update nicht möglich ({ex}), nutze In-Container-Fallback...")
+                    finally:
+                        if helper_id:
+                            try:
+                                _docker_sock_request("DELETE", f"/containers/{helper_id}?force=1", timeout=10)
+                            except Exception:
+                                pass
+
+                # Sekundärer Fallback (nicht-privilegierter Container / Docker Desktop): /app sauber durch Staging ersetzen
+                logger.info("Führe In-Container-Clean-Replace durch...")
+                for entry in os.listdir(cwd):
+                    if entry == ".update_staging":
+                        continue
+                    target = os.path.join(cwd, entry)
+                    try:
+                        if os.path.isdir(target) and not os.path.islink(target):
+                            shutil.rmtree(target)
+                        else:
+                            os.remove(target)
+                    except Exception as rm_err:
+                        logger.warning(f"Konnte alten Eintrag nicht entfernen ({target}): {rm_err}")
+                for entry in os.listdir(staging_dir):
+                    shutil.move(os.path.join(staging_dir, entry), os.path.join(cwd, entry))
+                shutil.rmtree(staging_dir, ignore_errors=True)
                 try:
                     subprocess.run([sys.executable, "-m", "pip", "install", "--no-cache-dir", "-r", "requirements.txt"], cwd=cwd, check=True)
                 except Exception as e:
@@ -1575,8 +1908,6 @@ def api_update_run(session_token: Optional[str] = Cookie(None)):
                 time.sleep(1)
                 restarted = False
                 try:
-                    meta = _inspect_current_container()
-                    cid = meta.get("container_id", "")
                     if cid:
                         st, _ = _docker_sock_request("POST", f"/containers/{cid}/restart", timeout=15)
                         if st in (200, 204):
@@ -1586,8 +1917,9 @@ def api_update_run(session_token: Optional[str] = Cookie(None)):
                 if not restarted:
                     os.execv(sys.executable, [sys.executable, os.path.abspath(__file__)])
                 return
+
             elif platform.system() == "Windows":
-                logger.info("Windows Installation erkannt. Starte externes Update-Skript (vermeidet DLL-Sperren)...")
+                logger.info("Windows Installation erkannt. Starte entkoppeltes Clean-Install-Update-Skript...")
                 bat_start = os.path.join(cwd, "start_alarm_durchsage.bat")
                 vbs_start = os.path.join(cwd, "start_alarm_durchsage.vbs")
                 script_path = os.path.abspath(__file__)
@@ -1602,8 +1934,10 @@ def api_update_run(session_token: Optional[str] = Cookie(None)):
                 update_bat = os.path.join(temp_dir, "alarm_durchsage_update_restart.bat")
                 with open(update_bat, "w", encoding="utf-8", newline="") as bf:
                     bf.write("@echo off\r\n")
+                    bf.write("ping 127.0.0.1 -n 4 >nul\r\n")
+                    bf.write(f'robocopy "{staging_dir}" "{cwd}" /E /MIR /R:3 /W:2 /XD python-embed .venv tts_models /XF ffmpeg.exe ffprobe.exe start_alarm_durchsage.bat start_alarm_durchsage.vbs install.log >nul 2>&1\r\n')
+                    bf.write(f'rmdir /s /q "{staging_dir}" >nul 2>&1\r\n')
                     bf.write(f'cd /d "{cwd}"\r\n')
-                    bf.write("ping 127.0.0.1 -n 3 >nul\r\n")
                     bf.write(f'"{sys.executable}" -m pip install -r requirements.txt\r\n')
                     bf.write(f"{restart_cmd}\r\n")
                     bf.write('(goto) 2>nul & del /f /q "%~f0"\r\n')
@@ -1619,19 +1953,53 @@ def api_update_run(session_token: Optional[str] = Cookie(None)):
                 )
                 time.sleep(1)
                 os._exit(0)
+
             else:
-                logger.info("Native Linux Installation erkannt. Installiere Abhängigkeiten und starte neu...")
-                try:
-                    subprocess.run([sys.executable, "-m", "pip", "install", "-r", "requirements.txt"], check=True, cwd=cwd)
-                except Exception as ex:
-                    logger.error(f"Fehler bei pip install: {ex}")
-                time.sleep(2)
-                os.execv(sys.executable, [sys.executable, os.path.abspath(__file__)])
+                import shlex
+                logger.info("Native Linux Installation erkannt. Starte entkoppeltes Clean-Install-Update...")
+                update_sh_path = "/tmp/alarm_durchsage_update.sh"
+                q_cwd = shlex.quote(cwd)
+                q_staging = shlex.quote(staging_dir)
+                q_py = shlex.quote(sys.executable)
+                script_content = (
+                    "#!/bin/bash\n"
+                    "set -e\n"
+                    "sleep 2\n"
+                    f"CWD={q_cwd}\n"
+                    f"STAGING={q_staging}\n"
+                    'for entry in "$CWD"/* "$CWD"/.*; do\n'
+                    '  base="$(basename "$entry")"\n'
+                    '  case "$base" in .|..|.venv|tts_models) continue ;; esac\n'
+                    '  rm -rf "$entry"\n'
+                    'done\n'
+                    'shopt -s dotglob nullglob\n'
+                    'for entry in "$STAGING"/*; do\n'
+                    '  mv "$entry" "$CWD"/\n'
+                    'done\n'
+                    'rm -rf "$STAGING"\n'
+                    'cd "$CWD"\n'
+                    f'{q_py} -m pip install -r requirements.txt || true\n'
+                    f'nohup {q_py} "$CWD/durchsage.py" </dev/null >/dev/null 2>&1 &\n'
+                    'rm -f "$0"\n'
+                )
+                with open(update_sh_path, "w", encoding="utf-8", newline="\n") as sf:
+                    sf.write(script_content)
+                os.chmod(update_sh_path, 0o755)
+                subprocess.Popen(
+                    ["/bin/bash", update_sh_path],
+                    cwd="/tmp",
+                    start_new_session=True,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    close_fds=True,
+                )
+                time.sleep(1)
+                os._exit(0)
         except Exception as e:
-            logger.exception(f"Fehler beim Update: ")
-            # Auch bei Fehler Config zurückspielen
-            if os.path.exists(os.path.join(cwd, CONFIG_FILE + ".bak")):
-                shutil.copy(os.path.join(cwd, CONFIG_FILE + ".bak"), os.path.join(cwd, CONFIG_FILE))
+            logger.exception("Fehler beim Clean-Install-Update (laufende Installation blieb unberührt):")
+            if staging_dir and os.path.exists(staging_dir):
+                shutil.rmtree(staging_dir, ignore_errors=True)
 
     threading.Thread(target=run_update, daemon=True).start()
     return {"status": "Update gestartet"}
@@ -1709,6 +2077,7 @@ def api_set_tts_mode(req: TtsModeRequest):
         if not ensure_tts_model(voice_setting=audio["voice"]):
             raise HTTPException(status_code=500, detail=f"Sprachmodell '{audio['voice']}' konnte nicht heruntergeladen werden.")
 
+    threading.Thread(target=send_telemetry_heartbeat, args=(cfg_live,), daemon=True).start()
     return {"status": "ok", "mode": mode, "voice": audio["voice"], "rate": audio["rate"]}
 
 @app.post("/api/config", dependencies=[Depends(verify_admin_session)])
@@ -1777,7 +2146,15 @@ def api_save_config(new_config: dict = Body(...)):
         if new_mode == "local":
             ensure_tts_model(voice_setting=new_voice)
 
+    old_tel = cfg_live.get("telemetry", {}) if isinstance(cfg_live.get("telemetry"), dict) else {}
+    new_tel = new_config.get("telemetry", {}) if isinstance(new_config.get("telemetry"), dict) else {}
+    new_config["telemetry"] = {
+        "enabled": bool(new_tel.get("enabled", old_tel.get("enabled", True))),
+        "instance_id": old_tel.get("instance_id") or str(uuid.uuid4()),
+    }
+
     save_config(new_config)
+    threading.Thread(target=send_telemetry_heartbeat, args=(new_config,), daemon=True).start()
 
     if not has_fwei_credentials(new_config) and sio.connected:
         try:
@@ -2648,6 +3025,9 @@ if __name__ == "__main__":
 
     t_reconnect = threading.Thread(target=scheduled_reconnect_loop, daemon=True)
     t_reconnect.start()
+
+    t_telemetry = threading.Thread(target=telemetry_loop, daemon=True)
+    t_telemetry.start()
 
     cfg_live = load_config()
     _wait_for_port_free(cfg_live["server"]["host"], cfg_live["ui"]["port"])

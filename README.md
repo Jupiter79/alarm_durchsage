@@ -23,6 +23,13 @@ Die Einsatzdaten werden verschlüsselt von der FeuerwehrEinsatzInfo (FWEI) bezog
 - **Lokal (`piper-tts`):** Läuft **ausschließlich lokal und offline** auf dem eigenen Gerät. Es werden keine Audiodaten oder Texte in die Cloud gesendet. Die Aussprache ist allerdings bei vielen Wörtern nicht gut und teils schwer verständlich.
 - **Extern (`edge-tts` / Microsoft Bing TTS API):** Sehr schnelle Generierung und sehr gute, natürliche Aussprache. Hierbei werden die Durchsagetexte zur Echtzeit-Synthese an Microsoft-Server übertragen (Telefonnummern aus der Einsatz-Zusatzinfo werden zuvor automatisch herausgeschnitten und **nicht** übertragen) – die Nutzung erfolgt **auf eigene Verantwortung** (siehe Datenschutz- & Haftungshinweis im Web-Interface).
 
+### Anonyme Nutzungsstatistiken (optional)
+
+Zur laufenden Verbesserung des Systems und um zu erkennen, welche Versionen, Betriebssysteme und Sprach-Engines im Einsatz sind, sendet das Programm standardmäßig **alle 15 Minuten** eine rein anonyme Statusmeldung an **ff-spittal.at**:
+- **Übertragen werden ausschließlich technische Kennzahlen:** eine zufällige anonyme Geräte-ID, Programmversion, Update-Kanal (`release` oder `dev`), Betriebssystem, Installationsart (z. B. Raspberry Pi Docker, Windows), gewählte Sprach-Engine und Stimme, Sprechgeschwindigkeit, Alarmmodus, Lautstärke-Anhebung, Anzahl der Gongs und Wiederholungen, ob Funktionen wie FWEI-Login, Webhook oder Wake on LAN eingerichtet sind, sowie die Laufzeit.
+- **Niemals übertragen oder gespeichert werden:** Zugangsdaten, Passwörter, Einsatztexte, Adressen, Namen, Wörterbücher, Gong-Dateien oder Namen, Webhook-URLs, MAC-Adressen oder IP-Adressen.
+- **Jederzeit abschaltbar:** In den Einstellungen unter **„Anonyme Nutzungsstatistiken“** kannst du den Versand mit einem Klick deaktivieren.
+
 ---
 
 ## ℹ️ Worum geht es?
