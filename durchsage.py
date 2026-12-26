@@ -1366,7 +1366,7 @@ def api_update_check(session_token: Optional[str] = Cookie(None)):
             remote_sha = ""
             commit_message = ""
             try:
-                resp = requests.get("https://api.github.com/repos/Jupiter79/alarm_durchsage/commits/dev", timeout=5)
+                resp = requests.get("https://api.github.com/repos/Jupiter79/alarm_durchsage/commits/dev", timeout=15)
                 if resp.status_code == 200:
                     c_data = resp.json()
                     remote_sha = str(c_data.get("sha", "") or "").strip()
@@ -1418,7 +1418,7 @@ def api_update_check(session_token: Optional[str] = Cookie(None)):
             return {"current": current_version, "latest": current_version, "update_available": False, "branch": "dev"}
 
     try:
-        resp = requests.get("https://api.github.com/repos/Jupiter79/alarm_durchsage/releases/latest", timeout=5)
+        resp = requests.get("https://api.github.com/repos/Jupiter79/alarm_durchsage/releases/latest", timeout=15)
         if resp.status_code == 200:
             r_data = resp.json()
             latest_version = r_data.get("tag_name", current_version)
@@ -1498,7 +1498,7 @@ def api_update_run(session_token: Optional[str] = Cookie(None)):
             else:
                 run_git(["fetch", "--tags", "--force"])
                 
-                resp = requests.get("https://api.github.com/repos/Jupiter79/alarm_durchsage/releases/latest", timeout=5)
+                resp = requests.get("https://api.github.com/repos/Jupiter79/alarm_durchsage/releases/latest", timeout=15)
                 latest_version = resp.json().get("tag_name")
                 
                 if latest_version:
@@ -1539,47 +1539,58 @@ def api_update_run(session_token: Optional[str] = Cookie(None)):
                 with open(gitignore_path, "a") as f:
                     f.write("\nlog.json\nsystem.log\n")
             
-            is_docker = os.path.exists("/.dockerenv")
+            is_docker = os.path.exists("/.dockerenv") or os.path.exists("/run/.containerenv")
             if is_docker:
-                logger.info("Docker Installation erkannt. Installiere Abhängigkeiten und baue Container neu...")
+                logger.info("Container-Installation erkannt. Installiere Abhängigkeiten und starte Container neu...")
                 try:
                     subprocess.run([sys.executable, "-m", "pip", "install", "--no-cache-dir", "-r", "requirements.txt"], cwd=cwd, check=True)
                 except Exception as e:
                     logger.error(f"Fehler beim Installieren der Abhängigkeiten im Container: {e}")
                 time.sleep(1)
+                restarted = False
                 try:
-                    services = subprocess.check_output(["docker", "compose", "ps", "--services"], text=True, cwd=cwd).strip().split('\n')
-                    services = [s for s in services if s]
-                    if services:
-                        subprocess.run(["docker", "compose", "up", "-d", "--build"] + services, check=True, cwd=cwd)
-                    else:
-                        subprocess.run(["docker", "compose", "up", "-d", "--build"], check=True, cwd=cwd)
+                    meta = _inspect_current_container()
+                    cid = meta.get("container_id", "")
+                    if cid:
+                        st, _ = _docker_sock_request("POST", f"/containers/{cid}/restart", timeout=15)
+                        if st in (200, 204):
+                            restarted = True
                 except Exception as ex:
-                    logger.error(f"Fehler beim Docker Compose Build/Restart: {ex}")
-                os._exit(0)
+                    logger.warning(f"Container-Neustart über docker.sock fehlgeschlagen ({ex}), nutze Prozess-Neustart...")
+                if not restarted:
+                    os.execv(sys.executable, [sys.executable, os.path.abspath(__file__)])
+                return
             elif platform.system() == "Windows":
                 logger.info("Windows Installation erkannt. Starte externes Update-Skript (vermeidet DLL-Sperren)...")
                 bat_start = os.path.join(cwd, "start_alarm_durchsage.bat")
                 vbs_start = os.path.join(cwd, "start_alarm_durchsage.vbs")
                 script_path = os.path.abspath(__file__)
                 if os.path.exists(bat_start):
-                    restart_cmd = f'start "" /min cmd /c "{bat_start}"'
+                    restart_cmd = f'powershell -WindowStyle Hidden -Command "Start-Process cmd -ArgumentList \'/c \"\"{bat_start}\"\"\' -WindowStyle Hidden"'
                 elif os.path.exists(vbs_start):
                     restart_cmd = f'wscript "{vbs_start}"'
                 else:
-                    restart_cmd = f'start "" /min "{sys.executable}" "{script_path}"'
+                    restart_cmd = f'powershell -WindowStyle Hidden -Command "Start-Process \'{sys.executable}\' -ArgumentList \'\"{script_path}\"\' -WorkingDirectory \'{cwd}\' -WindowStyle Hidden"'
 
-                update_bat = os.path.join(cwd, "update_restart.bat")
-                with open(update_bat, "w", encoding="utf-8") as bf:
+                temp_dir = tempfile.gettempdir()
+                update_bat = os.path.join(temp_dir, "alarm_durchsage_update_restart.bat")
+                with open(update_bat, "w", encoding="utf-8", newline="") as bf:
                     bf.write("@echo off\r\n")
                     bf.write(f'cd /d "{cwd}"\r\n')
                     bf.write("ping 127.0.0.1 -n 3 >nul\r\n")
                     bf.write(f'"{sys.executable}" -m pip install -r requirements.txt\r\n')
                     bf.write(f"{restart_cmd}\r\n")
-                    bf.write('del "%~f0"\r\n')
+                    bf.write('(goto) 2>nul & del /f /q "%~f0"\r\n')
 
-                creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
-                subprocess.Popen(["cmd", "/c", update_bat], cwd=cwd, creationflags=creation_flags, close_fds=True)
+                DETACHED_PROCESS = getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
+                CREATE_NEW_PROCESS_GROUP = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+                CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+                subprocess.Popen(
+                    f'cmd.exe /c ""{update_bat}""',
+                    cwd=temp_dir,
+                    creationflags=DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW,
+                    close_fds=True,
+                )
                 time.sleep(1)
                 os._exit(0)
             else:
