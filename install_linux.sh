@@ -15,7 +15,7 @@ while [ $# -gt 0 ]; do
             ;;
         --v|--version)
             if [ -z "${2:-}" ]; then
-                echo "FEHLER: Nach $1 muss eine Versionsnummer angegeben werden, z.B.: bash install_linux.sh --v 1.3.1"
+                echo "FEHLER: Nach $1 muss eine Versionsnummer angegeben werden, z.B.: bash install_linux.sh --dev --v 1.3.1"
                 exit 1
             fi
             TARGET_VERSION="$2"
@@ -24,20 +24,25 @@ while [ $# -gt 0 ]; do
         --v=*)
             TARGET_VERSION="${1#--v=}"
             if [ -z "$TARGET_VERSION" ]; then
-                echo "FEHLER: Nach --v= muss eine Versionsnummer angegeben werden, z.B.: bash install_linux.sh --v=1.3.1"
+                echo "FEHLER: Nach --v= muss eine Versionsnummer angegeben werden, z.B.: bash install_linux.sh --dev --v=1.3.1"
                 exit 1
             fi
             ;;
         --version=*)
             TARGET_VERSION="${1#--version=}"
             if [ -z "$TARGET_VERSION" ]; then
-                echo "FEHLER: Nach --version= muss eine Versionsnummer angegeben werden, z.B.: bash install_linux.sh --version=1.3.1"
+                echo "FEHLER: Nach --version= muss eine Versionsnummer angegeben werden, z.B.: bash install_linux.sh --dev --version=1.3.1"
                 exit 1
             fi
             ;;
     esac
     shift
 done
+
+if [ -n "$TARGET_VERSION" ] && [ "$DEV_MODE" != true ]; then
+    echo "FEHLER: Die Option --v bzw. --version ist nur zusammen mit --dev erlaubt, z.B.: bash install_linux.sh --dev --v $TARGET_VERSION"
+    exit 1
+fi
 
 # Log-Datei für die Installation anlegen (schreibt in die Konsole und in die Datei gleichzeitig)
 if [ "$EUID" -eq 0 ] || [ -w /var/log ]; then

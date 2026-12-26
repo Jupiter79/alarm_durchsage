@@ -39,11 +39,20 @@ shift
 goto parse_args
 
 :err_missing_version
-echo FEHLER: Nach --v muss eine Versionsnummer angegeben werden, z.B.: install_windows.bat --v 1.3.1
+echo FEHLER: Nach --v muss eine Versionsnummer angegeben werden, z.B.: install_windows.bat --dev --v 1.3.1
 pause
 exit /b 1
 
 :parse_done
+if not "%TARGET_VERSION%"=="" if not "%DEV_MODE%"=="1" goto err_v_requires_dev
+goto args_valid
+
+:err_v_requires_dev
+echo FEHLER: Die Option --v bzw. --version ist nur zusammen mit --dev erlaubt, z.B.: install_windows.bat --dev --v %TARGET_VERSION%
+pause
+exit /b 1
+
+:args_valid
 
 set "LOGFILE=%~dp0install.log"
 echo ========================================= > "%LOGFILE%"
@@ -250,7 +259,7 @@ goto restore_backups
 :restore_backups
 if exist "%CFG_BAK%" copy /y "%CFG_BAK%" "%INSTALL_DIR%\config.json" >nul 2>&1
 if exist "%CFG_BAK%" del /f /q "%CFG_BAK%" >nul 2>&1
-if not "%DEV_MODE%"=="1" if not "%RESOLVED_REF%"=="" if /I not "%RESOLVED_REF%"=="main" if exist "%INSTALL_DIR%\config.json" (
+if not "%RESOLVED_REF%"=="" if /I not "%RESOLVED_REF%"=="dev" if /I not "%RESOLVED_REF%"=="main" if exist "%INSTALL_DIR%\config.json" (
     powershell -NoProfile -Command "try { $p = '%INSTALL_DIR%\config.json'; $c = Get-Content -Raw -Encoding UTF8 $p | ConvertFrom-Json; $c.version = '%RESOLVED_REF%'; $utf8NoBom = New-Object System.Text.UTF8Encoding $false; [System.IO.File]::WriteAllText($p, ($c | ConvertTo-Json -Depth 20), $utf8NoBom) } catch {}" >> "%LOGFILE%" 2>&1
 )
 if exist "%LOG_BAK%" copy /y "%LOG_BAK%" "%INSTALL_DIR%\log.json" >nul 2>&1
