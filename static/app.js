@@ -1474,12 +1474,13 @@ async function restartSystem() {
 }
 
 async function uninstallSystem() {
-    if (confirm("⚠️ ACHTUNG: Willst du die Alarmdurchsage wirklich komplett DEINSTALLIEREN?\n\nAlle Dateien, Konfigurationen und Einstellungen werden unwiderruflich gelöscht. Bei Docker-Installationen wird der gesamte Container zerstört.")) {
-        if (confirm("⚠️ LETZTE WARNUNG: Bist du absolut sicher? Dies kann NICHT rückgängig gemacht werden!")) {
+    if (confirm("⚠️ ACHTUNG: Willst du die Alarmdurchsage wirklich DEINSTALLIEREN?\n\nDer Server wird gestoppt und aus dem Autostart bzw. als Container/Systemdienst entfernt.")) {
+        const deleteFiles = confirm("Sollen auch alle Dateien und der Installationsordner (inkl. config.json, Historie und eigene Gongs) unwiderruflich gelöscht werden?\n\n• OK = Programm UND alle Dateien komplett löschen\n• Abbrechen = Nur Programm/Container/Autostart entfernen, Dateien behalten");
+        if (confirm("⚠️ LETZTE WARNUNG: Bist du absolut sicher? Die Deinstallation wird jetzt gestartet!")) {
             try {
-                const res = await fetch('/api/uninstall', { method: 'DELETE' });
+                const res = await fetch(`/api/uninstall?delete_files=${deleteFiles ? 'true' : 'false'}`, { method: 'DELETE' });
                 if (res.ok) {
-                    alert("Deinstallation erfolgreich gestartet. Das System zerstört sich nun selbst und wird beendet. Auf Wiedersehen!");
+                    alert("Deinstallation erfolgreich gestartet. Das System wird nun beendet. Auf Wiedersehen!");
                     document.body.innerHTML = "<h1 style='text-align:center; margin-top:20vh; color:#dc3545;'>System wurde deinstalliert.</h1><p style='text-align:center;'>Du kannst dieses Fenster nun schließen.</p>";
                 } else {
                     alert("Fehler bei der Deinstallation. Prüfe die Logs.");

@@ -1922,16 +1922,17 @@ def _inspect_current_container():
 
 
 @app.delete("/api/uninstall")
-def api_uninstall(session_token: Optional[str] = Cookie(None)):
+def api_uninstall(delete_files: bool = False, session_token: Optional[str] = Cookie(None)):
     if session_token not in active_sessions or active_sessions.get(session_token) != "admin":
         raise HTTPException(status_code=401, detail="Unauthorized (Admin only)")
 
-    logger.warning("Benutzer hat Deinstallation angefordert. Führe Uninstaller im eigenen Prozess aus...")
+    logger.warning(f"Benutzer hat Deinstallation angefordert (delete_files={delete_files}). Führe Uninstaller im eigenen Prozess aus...")
 
     def do_uninstall():
         time.sleep(1.5)
         install_dir = os.path.dirname(os.path.abspath(__file__))
         is_container = os.path.exists("/.dockerenv") or os.path.exists("/run/.containerenv")
+        delete_flag = "--delete-dir " if delete_files else ""
 
         if is_container:
             import shlex
@@ -1952,11 +1953,11 @@ def api_uninstall(session_token: Optional[str] = Cookie(None)):
                     f"  chmod 755 /tmp/alarm_durchsage_uninstall.sh && "
                     f"  if command -v systemd-run >/dev/null 2>&1; then "
                     f"    systemd-run --unit=\"alarmdurchsage-uninstall-$(date +%s)\" --collect "
-                    f"      /bin/bash /tmp/alarm_durchsage_uninstall.sh --auto --delete-dir "
+                    f"      /bin/bash /tmp/alarm_durchsage_uninstall.sh --auto {delete_flag}"
                     f"      --install-dir {q_host_dir} --container-id {q_cid} --image-id {q_img}; "
                     f"  else "
                     f"    if [ -w /sys/fs/cgroup/cgroup.procs ]; then echo $$ > /sys/fs/cgroup/cgroup.procs 2>/dev/null || true; fi; "
-                    f"    nohup /bin/bash /tmp/alarm_durchsage_uninstall.sh --auto --delete-dir "
+                    f"    nohup /bin/bash /tmp/alarm_durchsage_uninstall.sh --auto {delete_flag}"
                     f"      --install-dir {q_host_dir} --container-id {q_cid} --image-id {q_img} "
                     f"      </dev/null >/tmp/alarmdurchsage_uninstall.log 2>&1 & "
                     f"  fi; "
@@ -2064,6 +2065,7 @@ def api_uninstall(session_token: Optional[str] = Cookie(None)):
                 shutil.copy2(src_bat, temp_bat)
                 env = os.environ.copy()
                 env["UNINSTALL_AUTO"] = "1"
+                env["UNINSTALL_DELETE_DIR"] = "1" if delete_files else "0"
                 env["UNINSTALL_DIR"] = install_dir
                 env["UNINSTALL_PID"] = str(os.getpid())
 
@@ -2095,14 +2097,15 @@ def api_uninstall(session_token: Optional[str] = Cookie(None)):
                     f_out.write(content)
                 os.chmod(sh_path, 0o755)
                 log_fh = open("/tmp/alarmdurchsage_uninstall.log", "ab")
+                cmd_args = [
+                    "/bin/bash", sh_path,
+                    "--auto",
+                ]
+                if delete_files:
+                    cmd_args.append("--delete-dir")
+                cmd_args.extend(["--install-dir", install_dir, "--pid", str(os.getpid())])
                 subprocess.Popen(
-                    [
-                        "/bin/bash", sh_path,
-                        "--auto",
-                        "--delete-dir",
-                        "--install-dir", install_dir,
-                        "--pid", str(os.getpid()),
-                    ],
+                    cmd_args,
                     cwd="/tmp",
                     stdin=subprocess.DEVNULL,
                     stdout=log_fh,

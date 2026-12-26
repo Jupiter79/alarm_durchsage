@@ -8,14 +8,17 @@ setlocal enabledelayedexpansion
 :: =====================================================================
 
 if not defined UNINSTALL_AUTO set "UNINSTALL_AUTO=0"
+if not defined UNINSTALL_DELETE_DIR set "UNINSTALL_DELETE_DIR=0"
 if not defined UNINSTALL_FROM_TEMP set "UNINSTALL_FROM_TEMP=0"
 if not defined UNINSTALL_CONFIRMED set "UNINSTALL_CONFIRMED=0"
 
-:: Optionale CLI-Argumente verarbeiten (--auto, "<install_dir>", <pid>)
+:: Optionale CLI-Argumente verarbeiten (--auto, --delete-dir, "<install_dir>", <pid>)
 set "_ARG_IDX=0"
 for %%A in (%*) do (
     if /I "%%~A"=="--auto" (
         set "UNINSTALL_AUTO=1"
+    ) else if /I "%%~A"=="--delete-dir" (
+        set "UNINSTALL_DELETE_DIR=1"
     ) else (
         set /a _ARG_IDX+=1
         if !_ARG_IDX!==1 (
@@ -53,18 +56,19 @@ if not "%UNINSTALL_AUTO%"=="1" if not "%UNINSTALL_CONFIRMED%"=="1" (
     echo  Alarm Durchsage Server - Deinstallation
     echo =====================================================
     echo.
-    echo Folgendes Verzeichnis wird unwiderruflich geloescht:
-    echo   %UNINSTALL_DIR%
+    echo Der laufende Server wird beendet und der
+    echo Autostart-Eintrag wird entfernt.
+    echo Installationsordner: %UNINSTALL_DIR%
     echo.
-    echo Zudem wird der Autostart-Eintrag entfernt und der
-    echo laufende Server beendet.
-    echo.
-    set /p "CONFIRM=Wirklich komplett deinstallieren? (j/N): "
+    set /p "CONFIRM=Wirklich deinstallieren? (j/N): "
     if /I not "!CONFIRM!"=="j" if /I not "!CONFIRM!"=="y" (
         echo Deinstallation abgebrochen.
         pause
         exit /b 0
     )
+    set /p "DEL_CONFIRM=Sollen auch alle Dateien und der Installationsordner (%UNINSTALL_DIR%) restlos geloescht werden? (j/N): "
+    if /I "!DEL_CONFIRM!"=="j" set "UNINSTALL_DELETE_DIR=1"
+    if /I "!DEL_CONFIRM!"=="y" set "UNINSTALL_DELETE_DIR=1"
     set "UNINSTALL_CONFIRMED=1"
 )
 
@@ -129,27 +133,33 @@ if not "%UNINSTALL_AUTO%"=="1" (
     echo [3/4] Loesche Installationsverzeichnis...
 )
 
-if "%SAFE_TO_DELETE%"=="1" (
-    attrib -r -h -s "%UNINSTALL_DIR%\*.*" /s /d >nul 2>&1
-    set "COUNT=0"
-    :retry_delete
-    if exist "%UNINSTALL_DIR%" (
-        set /a COUNT+=1
-        rmdir /s /q "%UNINSTALL_DIR%" >nul 2>&1
+if "%UNINSTALL_DELETE_DIR%"=="1" (
+    if "%SAFE_TO_DELETE%"=="1" (
+        attrib -r -h -s "%UNINSTALL_DIR%\*.*" /s /d >nul 2>&1
+        set "COUNT=0"
+        :retry_delete
         if exist "%UNINSTALL_DIR%" (
-            powershell -NoProfile -ExecutionPolicy Bypass -Command "Remove-Item -LiteralPath $env:UNINSTALL_DIR -Recurse -Force -ErrorAction SilentlyContinue" >nul 2>&1
-        )
-        if exist "%UNINSTALL_DIR%" (
-            if !COUNT! LSS 15 (
-                ping 127.0.0.1 -n 2 >nul
-                goto retry_delete
+            set /a COUNT+=1
+            rmdir /s /q "%UNINSTALL_DIR%" >nul 2>&1
+            if exist "%UNINSTALL_DIR%" (
+                powershell -NoProfile -ExecutionPolicy Bypass -Command "Remove-Item -LiteralPath $env:UNINSTALL_DIR -Recurse -Force -ErrorAction SilentlyContinue" >nul 2>&1
             )
+            if exist "%UNINSTALL_DIR%" (
+                if !COUNT! LSS 15 (
+                    ping 127.0.0.1 -n 2 >nul
+                    goto retry_delete
+                )
+            )
+        )
+    ) else (
+        if not "%UNINSTALL_AUTO%"=="1" (
+            echo HINWEIS: Verzeichnis "%UNINSTALL_DIR%" wurde aus Sicherheitsgruenden nicht geloescht
+            echo          ^(nicht gefunden oder keine Alarmdurchsage-Dateien enthalten^).
         )
     )
 ) else (
     if not "%UNINSTALL_AUTO%"=="1" (
-        echo HINWEIS: Verzeichnis "%UNINSTALL_DIR%" wurde aus Sicherheitsgruenden nicht geloescht
-        echo          ^(nicht gefunden oder keine Alarmdurchsage-Dateien enthalten^).
+        echo Installationsordner wurde wie gewuenscht behalten: %UNINSTALL_DIR%
     )
 )
 
@@ -158,11 +168,15 @@ if not "%UNINSTALL_AUTO%"=="1" (
     echo.
     echo =====================================================
     echo  Deinstallation abgeschlossen!
-    if exist "%UNINSTALL_DIR%" (
-        echo  Einzelne Dateien konnten evtl. nicht geloescht werden.
-        echo  Bitte pruefe manuell: %UNINSTALL_DIR%
+    if "%UNINSTALL_DELETE_DIR%"=="1" (
+        if exist "%UNINSTALL_DIR%" (
+            echo  Einzelne Dateien konnten evtl. nicht geloescht werden.
+            echo  Bitte pruefe manuell: %UNINSTALL_DIR%
+        ) else (
+            echo  Der Installationsordner wurde vollstaendig entfernt.
+        )
     ) else (
-        echo  Der Installationsordner wurde vollstaendig entfernt.
+        echo  Server und Autostart entfernt. Ordner behalten: %UNINSTALL_DIR%
     )
     echo =====================================================
     echo.
