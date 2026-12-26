@@ -2476,7 +2476,13 @@ def serve_index():
         content = f.read()
         
     content = content.replace("{{VERSION}}", version)
-    return HTMLResponse(content=content)
+    return HTMLResponse(
+        content=content,
+        headers={
+            "Cache-Control": "no-store, no-cache, must-revalidate",
+            "Pragma": "no-cache",
+        },
+    )
 
 # Statische Dateien einbinden (muss am Ende stehen!)
 os.makedirs("static", exist_ok=True)
