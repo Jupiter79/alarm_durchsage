@@ -1330,6 +1330,19 @@ def api_auth_status(session_token: Optional[str] = Cookie(None)):
         }
     return {"authenticated": False}
 
+def _get_git_branch(cwd: str) -> str:
+    try:
+        return subprocess.check_output(
+            ["git", "-c", "safe.directory=*", "rev-parse", "--abbrev-ref", "HEAD"],
+            cwd=cwd,
+            text=True,
+            stderr=subprocess.DEVNULL,
+            timeout=5,
+        ).strip()
+    except Exception:
+        return ""
+
+
 @app.get("/api/update_check")
 def api_update_check(session_token: Optional[str] = Cookie(None)):
     if session_token not in active_sessions or active_sessions.get(session_token) != "admin":
@@ -1337,7 +1350,68 @@ def api_update_check(session_token: Optional[str] = Cookie(None)):
     
     cfg_live = load_config()
     current_version = cfg_live.get("version", "v1.0.0")
-    
+    cwd = os.path.dirname(os.path.abspath(__file__))
+
+    if _get_git_branch(cwd) == "dev":
+        try:
+            local_sha = subprocess.check_output(
+                ["git", "-c", "safe.directory=*", "rev-parse", "HEAD"],
+                cwd=cwd,
+                text=True,
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+            ).strip()
+            local_short = local_sha[:7] if local_sha else "unknown"
+
+            remote_sha = ""
+            try:
+                resp = requests.get("https://api.github.com/repos/Jupiter79/alarm_durchsage/commits/dev", timeout=5)
+                if resp.status_code == 200:
+                    remote_sha = str(resp.json().get("sha", "") or "").strip()
+            except Exception:
+                pass
+
+            if not remote_sha:
+                try:
+                    ls_out = subprocess.check_output(
+                        ["git", "-c", "safe.directory=*", "ls-remote", "origin", "refs/heads/dev"],
+                        cwd=cwd,
+                        text=True,
+                        stderr=subprocess.DEVNULL,
+                        timeout=10,
+                    ).strip()
+                    if ls_out:
+                        remote_sha = ls_out.split()[0].strip()
+                except Exception:
+                    pass
+
+            if remote_sha and local_sha and remote_sha != local_sha:
+                # Prüfen, ob remote_sha bereits in lokalem HEAD enthalten ist (z. B. wenn lokal unpushte Commits existieren)
+                already_in_head = subprocess.run(
+                    ["git", "-c", "safe.directory=*", "merge-base", "--is-ancestor", remote_sha, "HEAD"],
+                    cwd=cwd,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=5,
+                ).returncode == 0
+                update_available = not already_in_head
+                return {
+                    "current": f"dev ({local_short})",
+                    "latest": f"dev ({remote_sha[:7]})",
+                    "update_available": update_available,
+                    "branch": "dev",
+                }
+
+            return {
+                "current": f"dev ({local_short})",
+                "latest": f"dev ({(remote_sha or local_sha)[:7]})",
+                "update_available": False,
+                "branch": "dev",
+            }
+        except Exception:
+            logger.exception("Fehler beim Prüfen auf dev-Updates:")
+            return {"current": current_version, "latest": current_version, "update_available": False, "branch": "dev"}
+
     try:
         resp = requests.get("https://api.github.com/repos/Jupiter79/alarm_durchsage/releases/latest", timeout=5)
         if resp.status_code == 200:
@@ -1390,17 +1464,37 @@ def api_update_run(session_token: Optional[str] = Cookie(None)):
                     logger.error(f"Git Kommando fehlgeschlagen: {e.cmd}\nStderr: {e.stderr}")
                     raise
 
-            run_git(["fetch", "--tags", "--force"])
-            
-            resp = requests.get("https://api.github.com/repos/Jupiter79/alarm_durchsage/releases/latest", timeout=5)
-            latest_version = resp.json().get("tag_name")
-            
-            if latest_version:
-                run_git(["reset", "--hard"])
-                run_git(["checkout", latest_version])
-                
-                # Sicherstellen, dass log nicht getrackt wird
+            is_dev_branch = (_get_git_branch(cwd) == "dev")
+            latest_version = None
+
+            if is_dev_branch:
+                run_git(["fetch", "origin", "dev"])
+                run_git(["reset", "--hard", "origin/dev"])
                 subprocess.run(["git", "-c", "safe.directory=*", "rm", "--cached", "log.json"], cwd=cwd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                try:
+                    new_short = subprocess.check_output(
+                        ["git", "-c", "safe.directory=*", "rev-parse", "--short", "HEAD"],
+                        cwd=cwd,
+                        text=True,
+                        stderr=subprocess.DEVNULL,
+                        timeout=5,
+                    ).strip()
+                    if new_short:
+                        latest_version = f"dev-{new_short}"
+                except Exception:
+                    pass
+            else:
+                run_git(["fetch", "--tags", "--force"])
+                
+                resp = requests.get("https://api.github.com/repos/Jupiter79/alarm_durchsage/releases/latest", timeout=5)
+                latest_version = resp.json().get("tag_name")
+                
+                if latest_version:
+                    run_git(["reset", "--hard"])
+                    run_git(["checkout", latest_version])
+                    
+                    # Sicherstellen, dass log nicht getrackt wird
+                    subprocess.run(["git", "-c", "safe.directory=*", "rm", "--cached", "log.json"], cwd=cwd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             
             # Wiederherstellen aus Memory (100% sicher gegen Datei-Wipe)
             if memory_cfg:
