@@ -93,7 +93,7 @@ Die absolut einfachste Variante für den Raspberry Pi. Befolge einfach diese sim
 Das System erkennt automatisch alle verfügbaren Audioanschlüsse:
 * **Klassisch (AUX/Kopfhörer):** Einfach das AUX-Kabel einstecken.
 * **Bluetooth:** Verbinde den Pi über das Betriebssystem mit dem Lautsprecher. Das System erkennt den Bluetooth-Lautsprecher sofort als wählbares Ausgabegerät auf der Webseite!
-* **HDMI & USB:** Das Audiosignal kann auch über HDMI oder eine angesteckte USB-Soundkarte ausgegeben werden. Im Einstellungs-Menü der Webseite kannst du das gewünschte Gerät jederzeit auswählen.
+* **HDMI & USB:** Das Audiosignal kann auch über HDMI (z. B. problemlos direkt über die Lautsprecher eines angeschlossenen Fernsehers) oder eine angesteckte USB-Soundkarte ausgegeben werden. Im Einstellungs-Menü der Webseite kannst du das gewünschte Gerät jederzeit auswählen.
 
 ### 2. Manuelle Installation auf Linux / Pi (via Docker)
 
