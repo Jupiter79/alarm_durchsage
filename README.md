@@ -97,21 +97,21 @@ Wenn du lieber einen klassischen Windows Mini-PC im Feuerwehrhaus stehen hast:
 
 Das System unterscheidet automatisch zwischen einem Erstalarm (**Gong 1: Einsatz**) und einem Folgeeinsatz (**Gong 2: Folgeeinsatz**), damit die Mannschaft sofort am Klang des Gongs erkennt, ob es sich um ein neues Einsatzgeschehen oder einen zusätzlichen Folgeeinsatz handelt.
 
-Da nicht jedes Feuerwehr-Konto bei **feuerwehr.einsatz.or.at** (FWEI) denselben Funktionsumfang für Statusmeldungen hat, unterstützt das System ab Version **v1.3.0** zwei verschiedene Methoden:
+Da nicht jedes Feuerwehr-Konto bei **feuerwehr.einsatz.or.at** (FWEI) denselben Funktionsumfang für Statusmeldungen hat, unterstützt das System zwei verschiedene Methoden:
 
 1. **Methode 1 (Echtzeit-Status über FWEI):**
    Falls eure Feuerwehr das Statusmeldesystem nutzt, fragt das System den aktuellen Status direkt von der Leitstelle ab:
-   * **Status 2 (Einsatzbereit im Rüsthaus):** Es läuft aktuell kein Einsatz ➔ Einstufung als **Neueinsatz (Gong 1)**.
-   * **Jeder andere Status (z. B. bereits alarmiert oder ausgerückt):** Die Feuerwehr ist schon im Einsatz ➔ Einstufung als **Folgeeinsatz (Gong 2)**.
+   * **Status 2 (Einsatzbereit im Rüsthaus):** Es läuft aktuell kein Einsatz ➔ Einstufung als **Alarmierter Einsatz (Gong 1)**.
+   * **Jeder andere Status (z. B. Einsatz übernommen oder am Einsatzort):** Die Feuerwehr ist schon im Einsatz ➔ Einstufung als **Folgeeinsatz (Gong 2)**.
 
 2. **Methode 2 (60-Minuten-Zeitfenster als automatische Alternative):**
    Für Feuerwehren, die noch kein Statusmeldesystem nutzen, liefert der FWEI-Server keine Statusdaten zurück. Das System erkennt das automatisch und wechselt in den 60-Minuten-Modus:
-   * Der erste eingehende Einsatz gilt als **Neueinsatz (Gong 1)**.
+   * Der erste eingehende Einsatz gilt als **alarmierter Einsatz (Gong 1)**.
    * Jeder weitere Einsatz innerhalb der nächsten **60 Minuten** gilt als **Folgeeinsatz (Gong 2)**.
    * Liegt der letzte Einsatz länger als 60 Minuten zurück, wird der nächste Alarm wieder als Erstalarm (Gong 1) eingestuft.
 
 > [!NOTE]
-> Unabhängig von der Methode: Durchsage, automatische Wiederholungen, Webhook-Aufrufe und Wake on LAN werden bei **jedem** Einsatz immer vollständig ausgeführt.
+> Unabhängig von der Methode: Durchsage, automatische Wiederholungen, Webhook-Aufrufe und Wake on LAN werden bei **jedem alarmierten** Einsatz immer vollständig ausgeführt.
 
 ---
 
@@ -126,7 +126,7 @@ Du kannst auf der Webseite eintragen, dass „T VU“ als „Verkehrsunfall“ u
 
 Das System kann bei einem eingehenden Alarm externe Geräte ansteuern und Statusinformationen bereitstellen:
 
-* **Webhook URL:** Sobald ein Alarm eingeht, wird eine von dir festgelegte URL aufgerufen. Damit lässt sich z. B. über ein Smart-Home-System (Home Assistant, Loxone) im Feuerwehrhaus automatisch das Licht einschalten oder das Rolltor öffnen.
+* **Webhook URL:** Sobald ein Alarm eingeht, wird eine von dir festgelegte URL aufgerufen. Damit lassen sich z. B. über ein Smart-Home-System (Home Assistant, Loxone) im Feuerwehrhaus – oder auch bei Kameraden zu Hause – automatisch Aktionen auslösen, etwa das Licht einschalten oder das Rolltor bzw. Garagentor öffnen.
 * **API-Status-Link:** Über eine einfache Status-Adresse (direkt in den Einstellungen kopierbar) können Smart-Home-Systeme oder Einsatzmonitore jederzeit abfragen, ob gerade ein Einsatz aktiv ist.
 * **Wake on LAN (WoL):** Trage die MAC-Adresse (z. B. `AA:BB:CC:DD:EE:FF`) eines Computers ein (z. B. dem Einsatz-Monitor an der Wand). Sobald ein Alarm eintrifft, sendet das System ein Aufweck-Signal („Magic Packet“) an diesen PC, wodurch er automatisch hochfährt. Ideal für den PC in der Funkfixstation oder Einsatzmonitore.
 
