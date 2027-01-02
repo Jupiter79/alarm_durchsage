@@ -7,6 +7,7 @@ Diese Datei beschreibt alle verbindlichen Regeln, Konventionen und technischen V
 ## 1. Git- & Release-Workflow
 
 - **Standard-Branch für Änderungen ist `dev`:** Nach jeder Änderung auf `dev` **immer committen und auf `origin/dev` pushen** (sofern der Nutzer nicht ausdrücklich `main` verlangt).
+- **Commit-Sprache:** Git-Commit-Messages müssen **IMMER auf Englisch** verfasst werden.
 - **Keine direkten Änderungen auf `main`**, außer auf ausdrückliche Anweisung für einen gezielten Hotfix.
 - **Releases laufen über PR `dev` → `main`:**
   1. `"version"` in `config.json` auf die neue Versionsnummer (z. B. `v1.5.0`) hochzählen, committen und nach `origin/dev` pushen.
@@ -37,7 +38,7 @@ Was ist neu / geändert in vX.Y.Z:
 - Kurzer Stichpunkt 3
 ```
 
-- Dasselbe gilt für Commit-Messages auf `dev`, da diese im `dev`-Update-Banner direkt angezeigt werden: klar, kurz und verständlich formulieren.
+- Dasselbe gilt für Commit-Messages auf `dev`, da diese im `dev`-Update-Banner direkt angezeigt werden: **IMMER auf Englisch**, klar, kurz und verständlich formulieren (kein Markdown).
 
 ---
 
