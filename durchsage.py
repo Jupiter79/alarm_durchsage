@@ -214,7 +214,13 @@ def load_config():
     if "version" not in c:
         try:
             cwd = os.path.dirname(os.path.abspath(__file__))
-            tag = subprocess.check_output(["git", "describe", "--tags", "--abbrev=0"], cwd=cwd, text=True, stderr=subprocess.DEVNULL).strip()
+            tag = subprocess.check_output(
+                ["git", "-c", "safe.directory=*", "describe", "--tags", "--abbrev=0"],
+                cwd=cwd,
+                text=True,
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+            ).strip()
             c["version"] = tag if tag else "v1.0.0"
         except Exception:
             c["version"] = "v1.0.0"
@@ -1504,6 +1510,26 @@ def _build_telemetry_payload(cfg_live: dict) -> dict:
 
     branch = _get_git_branch(cwd)
     channel = "dev" if branch == "dev" else "release"
+    version_str = str(cfg_live.get("version", "unknown") or "unknown").strip()
+    if channel == "dev" and not version_str.startswith("dev-"):
+        try:
+            short_sha = subprocess.check_output(
+                ["git", "-c", "safe.directory=*", "rev-parse", "--short", "HEAD"],
+                cwd=cwd,
+                text=True,
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+            ).strip()
+            if short_sha:
+                version_str = f"dev-{short_sha}"
+        except Exception:
+            pass
+    if isinstance(repeats, list):
+        repeat_count = len(repeats)
+    elif isinstance(repeats, str):
+        repeat_count = len([x for x in repeats.split(",") if x.strip()])
+    else:
+        repeat_count = 0
     raw_voice = str(audio.get("voice", "") or "").strip()
     safe_voice = re.sub(r"[^A-Za-z0-9._-]", "", raw_voice)[:64]
     raw_rate = str(audio.get("rate", "") or "").strip()
@@ -1517,7 +1543,7 @@ def _build_telemetry_payload(cfg_live: dict) -> dict:
 
     return {
         "instance_id": str(tel.get("instance_id", "") or "").strip(),
-        "version": str(cfg_live.get("version", "unknown") or "unknown")[:32],
+        "version": version_str[:32],
         "channel": channel,
         "os": platform.system().lower()[:24],
         "arch": platform.machine().lower()[:24],
@@ -1531,13 +1557,17 @@ def _build_telemetry_payload(cfg_live: dict) -> dict:
         "gain_db": _clamp_float(audio.get("gain_db", 9), 9.0, -30.0, 40.0),
         "gong_pause_sec": _clamp_float(audio.get("gong_pause_sec", 1), 1.0, 0.0, 30.0),
         "gong_count": len(gongs) if isinstance(gongs, list) else 0,
-        "repeat_count": len(repeats) if isinstance(repeats, list) else 0,
+        "repeat_count": repeat_count,
         "has_credentials": bool(str(creds.get("username", "") or "").strip() and str(creds.get("password", "") or "").strip()),
         "has_webhook": bool(str(webhook.get("url", "") or "").strip()),
         "has_wol": bool(str(wol.get("macs", "") or "").strip()),
         "has_custom_output_device": bool(str(audio.get("output_device", "") or "").strip()),
         "password_changed": bool(ui.get("password_changed", False)),
-        "network_management_enabled": os.environ.get("NETWORK_MANAGEMENT_DISABLED", "false").lower() != "true",
+        "network_management_enabled": (
+            platform.system() == "Linux"
+            and shutil.which("nmcli") is not None
+            and os.environ.get("NETWORK_MANAGEMENT_DISABLED", "false").lower() != "true"
+        ),
         "local_normalize_audio": bool(audio.get("local_normalize_audio", DEFAULT_LOCAL_NORMALIZE_AUDIO)),
         "local_sentence_silence": _clamp_float(audio.get("local_sentence_silence", DEFAULT_LOCAL_SENTENCE_SILENCE), DEFAULT_LOCAL_SENTENCE_SILENCE, 0.0, 5.0),
         "uptime_hours": round(max(0.0, (time.time() - SERVER_START_TIME) / 3600.0), 2),
@@ -1556,10 +1586,16 @@ def send_telemetry_heartbeat(cfg_override: Optional[dict] = None) -> bool:
         resp = requests.post(
             TELEMETRY_URL,
             json=payload,
-            timeout=10,
-            headers={"Content-Type": "application/json"},
+            timeout=15,
+            headers={
+                "Content-Type": "application/json",
+                "User-Agent": f"AlarmDurchsage/{payload.get('version', 'unknown')}",
+            },
         )
-        return resp.status_code == 200
+        if resp.status_code != 200:
+            logger.debug(f"Telemetrie-Heartbeat abgelehnt (HTTP {resp.status_code}): {resp.text[:200]}")
+            return False
+        return True
     except Exception as e:
         logger.debug(f"Telemetrie-Heartbeat übersprungen: {e}")
         return False
@@ -2255,6 +2291,7 @@ def api_change_password(data: LoginData):
     cfg_live["ui"]["password"] = data.password
     cfg_live["ui"]["password_changed"] = True
     save_config(cfg_live)
+    threading.Thread(target=send_telemetry_heartbeat, args=(cfg_live,), daemon=True).start()
     return {"status": "ok"}
 
 @app.post("/api/user_hash/regenerate", dependencies=[Depends(verify_admin_session)])
@@ -2469,6 +2506,7 @@ def api_settings_alarm_mode(req: AlarmModeRequest):
     if "ui" not in cfg_live: cfg_live["ui"] = {}
     cfg_live["ui"]["alarm_mode"] = req.mode
     save_config(cfg_live)
+    threading.Thread(target=send_telemetry_heartbeat, args=(cfg_live,), daemon=True).start()
     return {"status": "ok", "mode": req.mode}
 
 @app.post("/api/test_alarm", dependencies=[Depends(verify_session)])
@@ -2998,6 +3036,7 @@ def api_add_gong(name: str = Form(...), is_alarm: bool = Form(...), file: Upload
     gongs.append({"id": new_id, "name": name.strip() or f"Gong {new_id}", "is_alarm": bool(is_alarm)})
     cfg_live["gongs"] = _normalize_gongs_order(gongs)
     save_config(cfg_live)
+    threading.Thread(target=send_telemetry_heartbeat, args=(cfg_live,), daemon=True).start()
     return {"status": "ok", "id": new_id}
 
 @app.post("/api/gongs/reorder", dependencies=[Depends(verify_admin_session)])
@@ -3070,6 +3109,7 @@ def api_delete_gong(gong_id: int):
         
     cfg_live["gongs"] = new_gongs
     save_config(cfg_live)
+    threading.Thread(target=send_telemetry_heartbeat, args=(cfg_live,), daemon=True).start()
     return {"status": "ok"}
 
 @app.post("/api/gongs/{gong_id}/audio", dependencies=[Depends(verify_admin_session)])
