@@ -1427,12 +1427,41 @@ def api_update_check(session_token: Optional[str] = Cookie(None)):
                     timeout=5,
                 ).returncode == 0
                 update_available = not already_in_head
+                notes = commit_message
+                if update_available:
+                    try:
+                        cmp_resp = requests.get(
+                            f"https://api.github.com/repos/Jupiter79/alarm_durchsage/compare/{local_sha}...dev",
+                            timeout=15,
+                        )
+                        if cmp_resp.status_code == 200:
+                            commits = cmp_resp.json().get("commits", [])
+                            if isinstance(commits, list) and commits:
+                                commits_desc = list(reversed(commits))
+                                if len(commits_desc) == 1:
+                                    single_msg = str(commits_desc[0].get("commit", {}).get("message", "") or "").strip()
+                                    if single_msg:
+                                        notes = single_msg
+                                else:
+                                    lines = [f"Neue Änderungen auf dev ({len(commits_desc)} Commits):", ""]
+                                    for c_item in commits_desc:
+                                        c_sha = str(c_item.get("sha", "") or "")[:7]
+                                        c_msg = str(c_item.get("commit", {}).get("message", "") or "").strip()
+                                        if not c_msg:
+                                            continue
+                                        msg_lines = c_msg.splitlines()
+                                        lines.append(f"- {c_sha}: {msg_lines[0]}")
+                                        for extra_line in msg_lines[1:]:
+                                            lines.append(f"  {extra_line}" if extra_line.strip() else "")
+                                    notes = "\n".join(lines).strip()
+                    except Exception:
+                        pass
                 return {
                     "current": f"dev ({local_short})",
                     "latest": f"dev ({remote_sha[:7]})",
                     "update_available": update_available,
                     "branch": "dev",
-                    "notes": commit_message,
+                    "notes": notes,
                 }
 
             return {
@@ -1446,24 +1475,66 @@ def api_update_check(session_token: Optional[str] = Cookie(None)):
             logger.exception("Fehler beim Prüfen auf dev-Updates:")
             return {"current": current_version, "latest": current_version, "update_available": False, "branch": "dev"}
 
+    # Simple SemVer comparison (v1.0.1 -> (1, 0, 1))
+    def parse_ver(v):
+        try: return tuple(map(int, str(v).lstrip('v').split('.')))
+        except: return (0,0,0)
+
+    def _format_release_block(r_item, include_header: bool):
+        tag = str(r_item.get("tag_name", "") or "").strip()
+        r_name = str(r_item.get("name", "") or "").strip()
+        r_body = str(r_item.get("body", "") or "").strip()
+        if not include_header:
+            if r_name and r_name != tag and r_body:
+                return f"{r_name}\n\n{r_body}"
+            return r_body or r_name or tag
+        if r_body:
+            first_line = r_body.splitlines()[0]
+            if tag and tag in first_line:
+                return r_body
+            header = r_name if (r_name and tag in r_name) else (tag or r_name)
+            return f"{header}\n\n{r_body}" if header else r_body
+        return r_name or tag
+
     try:
+        cur_tuple = parse_ver(current_version)
+        resp = requests.get("https://api.github.com/repos/Jupiter79/alarm_durchsage/releases?per_page=30", timeout=15)
+        if resp.status_code == 200:
+            releases = resp.json()
+            if isinstance(releases, list):
+                valid_releases = [
+                    r for r in releases
+                    if isinstance(r, dict)
+                    and not r.get("draft")
+                    and not r.get("prerelease")
+                    and str(r.get("tag_name", "") or "").strip().startswith("v")
+                ]
+                valid_releases.sort(key=lambda r: parse_ver(r.get("tag_name", "")), reverse=True)
+                if valid_releases:
+                    latest_version = str(valid_releases[0].get("tag_name", current_version) or current_version).strip()
+                    newer_releases = [r for r in valid_releases if parse_ver(r.get("tag_name", "")) > cur_tuple]
+                    update_available = bool(newer_releases)
+                    if len(newer_releases) > 1:
+                        blocks = [_format_release_block(r, True) for r in newer_releases]
+                        release_notes = "\n\n----------------------------------------\n\n".join(b for b in blocks if b)
+                    elif len(newer_releases) == 1:
+                        release_notes = _format_release_block(newer_releases[0], False)
+                    else:
+                        release_notes = _format_release_block(valid_releases[0], False)
+                    return {
+                        "current": current_version,
+                        "latest": latest_version,
+                        "update_available": update_available,
+                        "notes": release_notes,
+                    }
+
+        # Fallback auf /releases/latest
         resp = requests.get("https://api.github.com/repos/Jupiter79/alarm_durchsage/releases/latest", timeout=15)
         if resp.status_code == 200:
             r_data = resp.json()
-            latest_version = r_data.get("tag_name", current_version)
-            release_name = str(r_data.get("name", "") or "").strip()
-            release_body = str(r_data.get("body", "") or "").strip()
-            if release_name and release_name != latest_version and release_body:
-                release_notes = f"{release_name}\n\n{release_body}"
-            else:
-                release_notes = release_body or release_name
-            
-            # Simple SemVer comparison (v1.0.1 -> (1, 0, 1))
-            def parse_ver(v):
-                try: return tuple(map(int, v.lstrip('v').split('.')))
-                except: return (0,0,0)
-                
-            is_newer = parse_ver(latest_version) > parse_ver(current_version)
+            latest_version = str(r_data.get("tag_name", current_version) or current_version).strip()
+            release_notes = _format_release_block(r_data, False)
+            is_newer = parse_ver(latest_version) > cur_tuple
             update_available = (is_newer and latest_version.startswith("v"))
             return {"current": current_version, "latest": latest_version, "update_available": update_available, "notes": release_notes}
     except Exception as e:
